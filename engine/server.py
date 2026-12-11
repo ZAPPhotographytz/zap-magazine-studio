@@ -5,7 +5,7 @@ import json, mimetypes, os, sys, threading, urllib.parse, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-import core, cull, plan
+import core, cull, plan, story, glob, subprocess, shutil
 
 UI = Path(os.environ.get("ZMS_UI", core.ENGINE / "ui" if (core.ENGINE / "ui").exists() else core.ENGINE.parent / "ui"))
 TOKEN = os.environ.get("ZMS_TOKEN", "")   # set by the app shell so only the app window can call the engine
@@ -60,6 +60,8 @@ class H(BaseHTTPRequestHandler):
                 pj.setdefault("ceremonies", list(core.DEFAULT_CEREMONIES)); pj.setdefault("markers", {}); pj.setdefault("assign", {})
                 return self._json({"slug": slug, "project": pj, "photos": ph, "needs_prepare": core.needs_prepare(ph),
                                    "spent": round(sum(c.get("usd", 0) for c in pj.get("costs", [])), 2)})
+            if p.startswith("/api/story_estimate/"):
+                return self._json(story.estimate(p.split("/")[3]))
             if p.startswith("/api/estimate/"):
                 q = urllib.parse.parse_qs(u.query)
                 return self._json(cull.estimate(p.split("/")[3], int(q.get("pages", ["30"])[0])))
@@ -94,6 +96,12 @@ class H(BaseHTTPRequestHandler):
             b = self._body()
             if p == "/api/settings":
                 return self._json(core.save_settings(b))
+            if p == "/api/open":
+                return self._json(open_path(b["path"], bool(b.get("reveal"))))
+            if p == "/api/photoshop":
+                return self._json(open_photoshop(b["path"]))
+            if p == "/api/fonts/install":
+                return self._json(install_fonts())
             if p == "/api/projects":
                 slug = core.create_project(b["name"].strip() or "Untitled", b["source"], b.get("kind", "wedding"))
                 jid = core.start_job("prepare", core.prepare, slug)
@@ -105,6 +113,11 @@ class H(BaseHTTPRequestHandler):
                 if action == "cull": return self._json({"job": core.start_job("cull", cull.cull, slug, int(b.get("pages", 30)),
                                                                               bool(b.get("economy")), b.get("balance"))})
                 if action == "preview": return self._json({"job": core.start_job("preview", plan.render_preview, slug)})
+                if action == "cover_preview": return self._json(plan.cover_preview(slug, b.get("cover"), b.get("style")))
+                if action == "style_previews": return self._json({"job": core.start_job("styles", plan.style_previews, slug)})
+                if action == "story": return self._json({"job": core.start_job("story", story.write, slug, b.get("tone", "romantic"), bool(b.get("economy")))})
+                if action == "export": return self._json({"job": core.start_job("export", plan.export, slug, bool(b.get("pdf", True)),
+                                                                                bool(b.get("flipbook", True)), bool(b.get("psd")))})
                 if action == "update":
                     def upd(pj):
                         for k in ("issue", "facts", "selection", "story", "tags", "balance"):
@@ -119,6 +132,37 @@ class H(BaseHTTPRequestHandler):
         except KeyError as e: self._err(f"missing {e}")
         except (ValueError, FileNotFoundError) as e: self._err(str(e))
         except Exception as e: core.log_exc("POST " + p); self._err(str(e), 500)
+
+def _inside_home(path: str) -> Path:
+    f = Path(path).expanduser().resolve()
+    if core.HOME.resolve() not in f.parents and f != core.HOME.resolve(): raise ValueError("Only files made by the app can be opened.")
+    if not f.exists(): raise FileNotFoundError(str(f))
+    return f
+
+def open_path(path: str, reveal: bool) -> dict:
+    f = _inside_home(path)
+    if sys.platform == "darwin": subprocess.Popen(["open", "-R", str(f)] if reveal else ["open", str(f)])
+    return {"ok": True}
+
+def open_photoshop(path: str) -> dict:
+    f = _inside_home(path)
+    apps = sorted(glob.glob("/Applications/Adobe Photoshop*/Adobe Photoshop*.app") + glob.glob("/Applications/Adobe Photoshop*.app"))
+    if sys.platform != "darwin": return {"ok": False, "error": "Photoshop opening works on the Mac only."}
+    if not apps: return {"ok": False, "error": "Photoshop was not found in Applications. Open the script yourself: Photoshop > File > Scripts > Browse."}
+    subprocess.Popen(["open", "-a", apps[-1], str(f)])
+    core.log(f"photoshop: {apps[-1]} {f}")
+    return {"ok": True, "app": Path(apps[-1]).stem}
+
+def install_fonts() -> dict:
+    """Copies the magazine fonts (open licence) into the user's Fonts folder, so PSD text uses the same typefaces."""
+    dst = Path.home() / "Library" / "Fonts"
+    dst.mkdir(parents=True, exist_ok=True)
+    added = []
+    for f in sorted((core.ENGINE / "magazine" / "fonts").glob("*.[ot]tf")):
+        t = dst / ("ZAPMag-" + f.name)
+        if not t.exists(): shutil.copy2(f, t); added.append(f.name)
+    core.log(f"fonts installed: {added}")
+    return {"ok": True, "added": added, "folder": str(dst)}
 
 def _watch_parent():
     """Quit when the app that started us is gone (so no engine is left running)."""
@@ -156,8 +200,11 @@ def selftest() -> int:
         import wedding_magazine as wm
         files = [str(core.pdir(slug) / "04_plan" / "preview" / x["file"]) for x in p["pages"]]
         wm.jpegs_to_pdf(files, str(d / "t.pdf"), 576, 720, "t", "t")
-        return f"{len(p['pages'])} pages, eye sheets {len(list((d / 'eyes').glob('*.jpg')))}, pdf {os.path.getsize(d / 't.pdf')} bytes"
-    check("prepare, skill scan, eye review, demo cull, layout, PDF", flow)
+        cp = plan.cover_preview(slug, {"template": "bold", "fit": "border", "masthead": "#SelfTest"})
+        e = plan.export(None, slug, True, True, True)
+        return (f"{len(p['pages'])} pages, eye sheets {len(list((d / 'eyes').glob('*.jpg')))}, pdf {os.path.getsize(d / 't.pdf')} bytes, "
+                f"cover preview ok, export {e['pages']} pages / {e['pdf_mb']} MB / psd script {os.path.getsize(e['psd_script'])} bytes")
+    check("prepare, skill scan, eye review, demo cull, layout, cover, export (PDF, flipbook, PSD script)", flow)
     print("SELFTEST", "PASSED" if ok else "FAILED")
     return 0 if ok else 1
 

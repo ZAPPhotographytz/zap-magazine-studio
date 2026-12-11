@@ -37,7 +37,6 @@ async function runJob(title, start) {
 // ------------------------------------------------------------------ navigation
 function go(v) {
   if (v !== "home" && !S.slug) return;
-  if (["choose", "story", "export"].includes(v)) { toast("This step arrives in the next stage of the build."); return; }
   S.view = v; (async function start() {
   // the engine takes a few seconds to start inside the app
   for (let i = 0; i < 60; i++) {
@@ -67,7 +66,7 @@ function render() {
   $("#steps").classList.toggle("off", S.view === "home");
   document.querySelectorAll("#steps button").forEach(b => b.classList.toggle("on", b.dataset.s === S.view));
   $("#projname").textContent = S.view === "home" ? "" : (S.proj?.name || "");
-  ({ home: renderHome, cull: renderCull, pages: renderPages })[S.view]();
+  ({ home: renderHome, cull: renderCull, choose: renderChoose, story: renderStory, pages: renderPages, export: renderExport })[S.view]();
 }
 
 // ------------------------------------------------------------------ home
@@ -387,7 +386,7 @@ function renderSide() {
       <div class="label">Chapters <span class="lh">· drag to reorder · double-click: opener</span></div>
       <div id="chaps">${chapters().map((c, i) => chap(c, i)).join("")}</div>
       <button class="btn" onclick="addChapter()">+ Add chapter</button>
-      <div style="margin-top:22px"><button class="btn gold" style="width:100%" onclick="go('pages')" ${p.size ? "" : "disabled"}>See the pages →</button></div>`;
+      <div style="margin-top:22px"><button class="btn gold" style="width:100%" onclick="go('choose')" ${p.size ? "" : "disabled"}>Next: cover and style →</button></div>`;
   wireSide();
 }
 function addCer() { const v = $("#newCer").value.trim(); if (!v || cers().includes(v)) return; cers().push(v); saveCer(); renderSide(); renderCerbar(); }
@@ -496,6 +495,204 @@ function showError(msg) {
   $("#modal").classList.remove("hidden");
 }
 
+// ------------------------------------------------------------------ choose
+const TEMPLATES = [["fashion", "Fashion Monthly"], ["haute", "Haute"], ["bold", "Editorial Bold"], ["bridal", "Classic Bridal"], ["gallery", "Gallery"]];
+const STYLE_NAMES = [["classic", "Classic Ivory"], ["luxe", "Dark Luxe"], ["minimal", "Modern Minimal"]];
+function cv() {
+  const iss = S.proj.issue = S.proj.issue || {};
+  iss.cover = Object.assign({ template: "fashion", fit: "fill", heads_over: true, masthead: (S.proj.facts || {}).masthead || "ZAP", tagline: "The Wedding Issue" }, iss.cover || {});
+  if (!iss.cover.image) iss.cover.image = (sel().cover_candidates || [])[0] || chapters().flatMap(c => c.files)[0];
+  return iss.cover;
+}
+function coverChoices() {
+  const p = chapters().flatMap(c => c.files), cc = sel().cover_candidates || [];
+  const port = p.filter(n => S.photos[n]?.orient === "portrait");
+  return [...new Set([...cc, ...(cv().image ? [cv().image] : []), ...port])].filter(n => S.photos[n]).slice(0, 40);
+}
+function renderChoose() {
+  cerMap(); const c = cv(); const logo = typeof c.masthead === "object" && c.masthead?.logo;
+  const sp = (S.proj.style_previews || {}).files || {};
+  const style = S.proj.issue.style || "luxe";
+  $("#view").innerHTML = `
+  <section class="choose">
+    <div class="cprev"><img id="coverImg" alt=""><div id="coverMeta" class="cmeta"></div></div>
+    <div class="cside">
+      <h3>The cover</h3>
+      <div class="label">Cover photo <span class="lh">· your cover candidates and portrait picks</span></div>
+      <div class="covers big">${coverChoices().map(n => `<div class="c ${c.image === n ? "on" : ""}" style="background-image:url('${thumb(n)}')" onclick="setCv('image','${esc(n)}')" title="${esc(n)}"></div>`).join("") || `<span class="sum">Pick some photos first.</span>`}</div>
+      <div class="label">Template</div>
+      <div class="seg">${TEMPLATES.map(([k, l]) => `<button class="${c.template === k ? "on" : ""}" onclick="setCv('template','${k}')">${l}</button>`).join("")}</div>
+      <div class="label">Masthead</div>
+      <div class="seg"><button class="${!logo ? "on" : ""}" onclick="setMast('text')">Text</button><button class="${logo ? "on" : ""}" onclick="setMast('logo')">Logo</button></div>
+      ${!logo ? `<input class="wide" value="${esc(typeof c.masthead === "string" ? c.masthead : "ZAP")}" placeholder="ZAP, the couple's names or a hashtag" oninput="setCv('masthead',this.value,true)">`
+        : `<div class="row2"><span class="sum" style="word-break:break-all">${esc(c.masthead.logo.split("/").pop())}</span><button class="btn" onclick="pickLogo()">Change…</button></div>
+           <div class="seg sm" style="margin-top:8px">${[["original", "Original colours"], ["white", "White"], ["black", "Black"], ["gold", "Gold"]].map(([k, l]) => `<button class="${(c.masthead.color || "original") === k ? "on" : ""}" onclick="setLogoColor('${k}')">${l}</button>`).join("")}</div>`}
+      <div class="label">Line under the masthead</div>
+      <input class="wide" value="${esc(c.tagline ?? "")}" placeholder="The Wedding Issue (leave empty for none)" oninput="setCv('tagline',this.value,true)">
+      <div class="label">Photo</div>
+      <div class="seg"><button class="${c.fit !== "border" ? "on" : ""}" onclick="setCv('fit','fill')">Fill the page (crop)</button><button class="${c.fit === "border" ? "on" : ""}" onclick="setCv('fit','border')">Thin border (no crop)</button></div>
+      ${c.fit !== "border" ? `<div class="bal" style="margin-top:10px"><span>Photo position</span>
+        <label class="chk"><input type="checkbox" ${c.focus ? "" : "checked"} onchange="setCv('focus',this.checked?null:[0.5,0.3])"> Automatic</label></div>
+        ${c.focus ? `<input type="range" class="wide" min="0" max="100" value="${Math.round((c.focus[1] ?? 0.3) * 100)}" oninput="setCv('focus',[0.5,this.value/100],true)"><div class="sum">Slide to choose which part of the photo stays on the page.</div>` : ""}` : ""}
+      <label class="chk" style="margin-top:12px"><input type="checkbox" ${c.heads_over !== false ? "checked" : ""} onchange="setCv('heads_over',this.checked)"> Couple in front of the masthead</label>
+      <h3 style="margin-top:28px">Design style</h3>
+      <div class="styles">${STYLE_NAMES.map(([k, l]) => `<div class="stc ${style === k ? "on" : ""}" onclick="setStyle('${k}')">
+          ${sp[k] ? `<img src="${file(sp[k])}">` : `<div class="ph0">${l}</div>`}<div class="t">${l}</div></div>`).join("")}</div>
+      ${Object.keys(sp).length ? "" : `<button class="btn" style="margin-top:10px" onclick="makeStylePreviews()">Show the styles with my photos</button>`}
+      <div style="margin-top:26px;display:flex;gap:10px"><button class="btn" onclick="go('cull')">← Photos</button><button class="btn gold" style="flex:1" onclick="go('story')">Next: the story →</button></div>
+    </div>
+  </section>`;
+  renderCover();
+}
+let covT, covN = 0;
+function renderCover() {
+  clearTimeout(covT);
+  covT = setTimeout(async () => {
+    const my = ++covN; $("#coverMeta").textContent = "Rendering…";
+    try {
+      const r = await api(`/api/projects/${S.slug}/cover_preview`, { cover: cv(), style: S.proj.issue.style || "luxe" });
+      if (my !== covN || !$("#coverImg")) return;
+      $("#coverImg").src = file(r.file);
+      const t = r.trim;
+      $("#coverMeta").innerHTML = t && (t.top + t.bottom + t.left + t.right) > 0 ? `Crop: top ${t.top}% · bottom ${t.bottom}% · left ${t.left}% · right ${t.right}%` : (cv().fit === "border" ? "Whole photo, no crop" : "No crop needed");
+    } catch (e) { if ($("#coverMeta")) $("#coverMeta").textContent = e.message; }
+  }, 350);
+}
+function setCv(k, v, quiet) { const c = cv(); if (v === null) delete c[k]; else c[k] = v; save(); quiet ? renderCover() : renderChoose(); }
+function setMast(kind) {
+  const c = cv();
+  if (kind === "text") { c.masthead = (S.proj.facts || {}).masthead || "ZAP"; save(); renderChoose(); }
+  else pickLogo();
+}
+async function pickLogo() {
+  let p = null;
+  if (window.__TAURI__?.dialog) p = await window.__TAURI__.dialog.open({ title: "Choose a logo (PNG with transparency or SVG)", filters: [{ name: "Logo", extensions: ["png", "svg", "PNG", "SVG"] }] });
+  else p = prompt("Path to the logo file (PNG or SVG):");
+  if (!p) return;
+  cv().masthead = { logo: p, color: "original" }; save(); renderChoose();
+}
+function setLogoColor(k) { cv().masthead.color = k; save(); renderChoose(); }
+function setStyle(k) { S.proj.issue.style = k; save(); renderChoose(); }
+async function makeStylePreviews() {
+  try { await runJob("Rendering the styles", () => api(`/api/projects/${S.slug}/style_previews`, {})); await reload(); renderChoose(); }
+  catch (e) { showError(e.message); }
+}
+
+// ------------------------------------------------------------------ story
+const TONES = [["romantic", "Romantic", "Warm and emotional: feelings, glances, closeness."], ["documentary", "Documentary", "Calm and observant: the day as it unfolded."], ["poetic", "Poetic", "Short lyrical lines, more space, fewer words."]];
+const FACTS = [["couple", "Couple's names (as printed)", "Shreeya & Veer"], ["date", "Date", "20 November 2026"], ["venue", "Venue", "Serena Hotel"], ["city", "City / country", "Dar es Salaam, Tanzania"],
+  ["bride_family", "Bride's family (optional)", "The Mehta family"], ["groom_family", "Groom's family (optional)", "The Shah family"],
+  ["photographer", "Photography credit", "ZAP Photography"], ["issue_label", "Issue label", "The Wedding Issue"]];
+const facts = () => (S.proj.facts = Object.assign({ couple: S.proj.name, photographer: "ZAP Photography", issue_label: "The Wedding Issue" }, S.proj.facts || {}));
+const story = () => (S.proj.story = S.proj.story || {});
+function renderStory() {
+  const f = facts(), st = story(), tone = st.tone || S._tone || "romantic";
+  const sch = (st.chapters && !Array.isArray(st.chapters)) ? st.chapters : {};
+  const has = !!(st.opening && st.opening.title);
+  $("#view").innerHTML = `
+  <section class="story">
+    <div class="facts">
+      <h3>The facts</h3>
+      <p class="sum">Claude uses only what you write here for names, places and families. Leave anything blank you don't want mentioned.</p>
+      ${FACTS.map(([k, l, ph]) => `<div class="field"><label>${l}</label><input value="${esc(f[k] || "")}" placeholder="${esc(ph)}" oninput="facts()['${k}']=this.value;saveFacts()"></div>`).join("")}
+      <div class="field"><label>How they met (optional)</label><textarea rows="2" oninput="facts().how_met=this.value;saveFacts()">${esc(f.how_met || "")}</textarea></div>
+      <div class="field"><label>A quote from the couple (optional, used word for word)</label><textarea rows="2" oninput="facts().quote=this.value;saveFacts()">${esc(f.quote || "")}</textarea></div>
+      <div class="field"><label>Notes for Claude (optional)</label><textarea rows="2" placeholder="e.g. the rain during the Garba, grandmother's blessing" oninput="facts().notes=this.value;saveFacts()">${esc(f.notes || "")}</textarea></div>
+      <div class="label">Tone</div>
+      <div class="tones">${TONES.map(([k, l, d]) => `<div class="tone ${tone === k ? "on" : ""}" onclick="S._tone='${k}';story().tone='${k}';renderStory()"><b>${l}</b><span>${d}</span></div>`).join("")}</div>
+      <button class="btn gold" style="width:100%;margin-top:16px" onclick="writeStory()">${has ? "Write it again with Claude…" : "Write the story with Claude…"}</button>
+      <p class="sum" style="margin-top:8px">${has ? `Written in a ${esc(st.tone || "")} tone. Your edits are kept until you write it again.` : "You can also type everything yourself, at no cost."}</p>
+    </div>
+    <div class="editor">
+      <div class="top"><h2>The words</h2><span class="sp"></span><button class="btn gold" onclick="makePreview()">See the pages →</button></div>
+      <div class="blk"><div class="label">Opening page</div>
+        <input class="ttl" placeholder="Opening title" value="${esc(st.opening?.title || "")}" oninput="setOpen('opening','title',this.value)">
+        <textarea rows="7" placeholder="The story. Leave an empty line between paragraphs." oninput="setOpen('opening','body',this.value)">${esc((st.opening?.body || []).join("\n\n"))}</textarea></div>
+      ${chapters().filter(c => c.files.length).map(c => {
+        const sc = sch[c.title] || {}; const caps = sc.captions || {};
+        return `<div class="blk"><div class="label"><span class="dot" style="background:${cerColor(cers().includes(c.title) ? c.title : null)}"></span> ${esc(c.title)}</div>
+          <textarea rows="2" placeholder="Chapter intro" oninput="setCh(${JSON.stringify(c.title).replace(/"/g, "&quot;")},'intro',this.value)">${esc(sc.intro || "")}</textarea>
+          <div class="caps">${c.files.map(n => `<div class="cap"><img src="${thumb(n)}" onclick="openLight('${esc(n)}',${JSON.stringify(c.files).replace(/"/g, "&quot;")})">
+            <input placeholder="Caption (optional)" value="${esc(caps[n] || "")}" oninput="setCap(${JSON.stringify(c.title).replace(/"/g, "&quot;")},'${esc(n)}',this.value)"></div>`).join("")}</div></div>`;
+      }).join("")}
+      <div class="blk"><div class="label">Closing page</div>
+        <input class="ttl" placeholder="Closing title" value="${esc(st.closing?.title || "")}" oninput="setOpen('closing','title',this.value)">
+        <textarea rows="4" placeholder="A closing note for the couple." oninput="setOpen('closing','body',this.value)">${esc((st.closing?.body || []).join("\n\n"))}</textarea></div>
+    </div>
+  </section>`;
+}
+let factT, storyT;
+function saveFacts() { clearTimeout(factT); factT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { facts: facts() }).catch(e => showError(e.message)), 400); }
+function saveStory() { clearTimeout(storyT); storyT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { story: story() }).catch(e => showError(e.message)), 400); }
+function noDash(v) { return v.replace(/\s*[—–]\s*/g, ", "); }
+function setOpen(part, k, v) {
+  const s = story(); s[part] = s[part] || { label: part === "opening" ? "The Story" : "With love" };
+  s[part][k] = k === "body" ? noDash(v).split(/\n\s*\n/).map(x => x.trim()).filter(Boolean) : noDash(v); saveStory();
+}
+function chStory(t) { const s = story(); if (!s.chapters || Array.isArray(s.chapters)) s.chapters = {}; return (s.chapters[t] = s.chapters[t] || { intro: "", captions: {} }); }
+function setCh(t, k, v) { chStory(t)[k] = noDash(v); saveStory(); }
+function setCap(t, n, v) { const c = chStory(t); c.captions = c.captions || {}; if (v.trim()) c.captions[n] = noDash(v); else delete c.captions[n]; saveStory(); }
+async function writeStory() {
+  if (!S.settings?.has_api_key) return showError("Add your Anthropic API key in Settings (⚙) to write the story with Claude, or type the words yourself.");
+  await api(`/api/projects/${S.slug}/update`, { facts: facts() });
+  let est; try { est = await api(`/api/story_estimate/${S.slug}`); } catch (e) { return showError(e.message); }
+  const tone = story().tone || S._tone || "romantic";
+  S._smode = S._smode || "fast";
+  $("#modalBody").innerHTML = `
+    <h2>Write the story</h2>
+    <p style="color:var(--soft);margin-top:-6px">${est.photos} photos · ${TONES.find(t => t[0] === tone)[1]} tone · ${esc(est.model)}</p>
+    ${story().opening?.title ? `<div class="hintbox">This replaces the current words, including your edits.</div>` : ""}
+    <div class="modes">
+      <div class="mode ${S._smode === "fast" ? "on" : ""}" onclick="S._smode='fast';writeStory()"><div class="t">Fast</div><div class="p">${usd(est.usd)}</div><div class="d">About a minute.</div></div>
+      <div class="mode ${S._smode === "economy" ? "on" : ""}" onclick="S._smode='economy';writeStory()"><div class="t">Economy</div><div class="p">${usd(est.usd_economy)}</div><div class="d">Half price, Anthropic's queue: usually minutes.</div></div>
+    </div>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn gold" onclick="closeModal();startStory('${tone}',S._smode==='economy')">Write it</button></div>`;
+  $("#modal").classList.remove("hidden");
+}
+async function startStory(tone, economy) {
+  try {
+    const r = await runJob("Claude is writing the story", () => api(`/api/projects/${S.slug}/story`, { tone, economy }));
+    toast(`Story written · ${r.captions} captions · cost $${(r.usd || 0).toFixed(2)}`);
+    await reload(); S.spent = (await api("/api/projects/" + S.slug)).spent; renderStory();
+  } catch (e) { showError(e.message); }
+}
+
+// ------------------------------------------------------------------ export
+function renderExport() {
+  const o = S._exp = S._exp || { pdf: true, flipbook: true, psd: false };
+  const ex = (S.proj.exports || []).slice().reverse();
+  const last = S._lastExport || ex[0];
+  $("#view").innerHTML = `
+  <section class="export">
+    <h2>Export</h2>
+    <p class="sum">Made from your full-resolution originals at 300 ppi (8 × 10 in pages). Keep the drive with the photos connected.</p>
+    <div class="exopts">
+      ${[["pdf", "Print PDF", "For the printer. 8 × 10 in, 300 ppi, photos untouched."], ["flipbook", "Flipbook", "A folder with the page-turning web magazine for the couple. Online hosting comes later on your VPS."],
+         ["psd", "Layered Photoshop files", "One PSD per page: editable text layers, photos as Smart Objects, named groups. Photoshop builds them from a script."]].map(([k, t, d]) =>
+        `<label class="exo ${o[k] ? "on" : ""}"><input type="checkbox" ${o[k] ? "checked" : ""} onchange="S._exp.${k}=this.checked;renderExport()"><div><b>${t}</b><span>${d}</span></div></label>`).join("")}
+    </div>
+    <button class="btn gold" style="margin-top:18px;min-width:220px" onclick="doExport()" ${o.pdf || o.flipbook || o.psd ? "" : "disabled"}>Export</button>
+    ${last ? `<div class="exres">
+      <div class="label">${S._lastExport ? "Done" : "Last export"} · ${last.pages} pages</div>
+      ${last.pdf ? `<div class="exr"><b>Print PDF</b><span>${last.pdf_mb || ""} MB</span><button class="btn" onclick="openPath('${esc(last.pdf)}')">Open</button><button class="btn ghost" onclick="openPath('${esc(last.pdf)}',true)">Show in Finder</button></div>` : ""}
+      ${last.flipbook ? `<div class="exr"><b>Flipbook</b><span>folder</span><button class="btn" onclick="openPath('${esc(last.flipbook)}/index.html')">Open in browser</button><button class="btn ghost" onclick="openPath('${esc(last.flipbook)}',true)">Show in Finder</button></div>` : ""}
+      ${last.psd_script ? `<div class="exr"><b>Layered PSDs</b><span>Photoshop script</span><button class="btn gold" onclick="openPS('${esc(last.psd_script)}')">Build in Photoshop</button><button class="btn ghost" onclick="openPath('${esc(last.psd_script)}',true)">Show in Finder</button></div>
+        <p class="sum">Photoshop asks once whether to run the script, then builds one PSD per page next to it (a few minutes; leave it working). For the same typefaces in the text layers,
+          <a href="#" onclick="installFonts();return false">install the magazine fonts on this Mac</a> first (free, open licence).</p>` : ""}
+      <div class="exr"><b>All files</b><span>${esc(last.folder.split("/").slice(-2).join("/"))}</span><button class="btn ghost" onclick="openPath('${esc(last.folder)}',true)">Show in Finder</button></div>
+    </div>` : ""}
+  </section>`;
+}
+async function doExport() {
+  try {
+    S._lastExport = await runJob("Exporting", () => api(`/api/projects/${S.slug}/export`, S._exp));
+    await reload(); renderExport(); toast("Export finished");
+  } catch (e) { showError(e.message); }
+}
+async function openPath(p, reveal) { try { await api("/api/open", { path: p, reveal: !!reveal }); } catch (e) { showError(e.message); } }
+async function openPS(p) { try { const r = await api("/api/photoshop", { path: p }); r.ok ? toast(`Opening in ${r.app}`) : showError(r.error); } catch (e) { showError(e.message); } }
+async function installFonts() { try { const r = await api("/api/fonts/install", {}); toast(r.added.length ? `Installed ${r.added.length} fonts` : "The fonts are already installed"); } catch (e) { showError(e.message); } }
+
 // ------------------------------------------------------------------ lightbox
 function openLight(n, list) { S.light = { list, i: list.indexOf(n) }; showLight(); $("#lightbox").classList.remove("hidden"); }
 function showLight() {
@@ -528,9 +725,9 @@ function renderPages() {
   $("#view").innerHTML = `<section class="pages">
     <div class="top"><h2>The pages</h2><span class="sum" style="color:var(--soft)">${pv.length ? pv.length + " pages · preview quality" : ""}</span>
       ${tr ? `<span class="trim">Cover crop: top ${tr.top}% · bottom ${tr.bottom}% · left ${tr.left}% · right ${tr.right}%</span>` : ""}
-      <span class="sp"></span><button class="btn" onclick="go('cull')">← Back to photos</button><button class="btn gold" onclick="makePreview()">${pv.length ? "Refresh pages" : "Lay out the pages"}</button></div>
+      <span class="sp"></span><button class="btn" onclick="go('story')">← Edit the words</button><button class="btn" onclick="makePreview()">${pv.length ? "Refresh pages" : "Lay out the pages"}</button><button class="btn gold" onclick="go('export')">Export →</button></div>
     ${pv.length ? `<div class="spreads">${spreads}</div>` : `<div class="empty">Lay out the pages to see your issue.</div>`}
-    <p class="sum" style="color:var(--dim);margin-top:30px">Text on these pages is a placeholder: the story is written in the Story step (next stage). Print files are made from your full-resolution originals at export.</p>
+    <p class="sum" style="color:var(--dim);margin-top:30px">Preview quality. The print files are made from your full-resolution originals at export.</p>
   </section>`;
 }
 function openPageLight(i) {
