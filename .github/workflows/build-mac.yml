@@ -1,0 +1,57 @@
+name: Build Mac app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  mac-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Engine (Python, select-photos skill, Claude, layouts) as a standalone program
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r engine/requirements.txt pyinstaller
+          pyinstaller --noconfirm --clean --onedir --name zms-engine --distpath dist-engine --workpath build-engine \
+            --paths engine --paths engine/magazine --paths engine/select_photos/scripts \
+            --hidden-import wedding_magazine --hidden-import make_contact_sheets --hidden-import photo_quality_scan \
+            --hidden-import make_swap_candidates --hidden-import materialize_selection \
+            --hidden-import img2pdf --hidden-import cv2 --hidden-import onnxruntime --hidden-import pillow_heif \
+            --collect-submodules keyring --collect-binaries onnxruntime \
+            --exclude-module pkg_resources --exclude-module setuptools --exclude-module tkinter \
+            --exclude-module scipy --exclude-module matplotlib --exclude-module torch --exclude-module pandas \
+            --add-data "engine/select_photos:select_photos" --add-data "engine/magazine:magazine" \
+            engine/server.py
+          # smoke test: the engine starts and answers
+          (ZMS_HOME=$RUNNER_TEMP/zms ZMS_PORT=8799 ./dist-engine/zms-engine/zms-engine &) ; sleep 8
+          curl -sf http://127.0.0.1:8799/api/state
+          pkill -f zms-engine || true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: App icons
+        run: |
+          npm install
+          npx tauri icon assets/app-icon.png
+
+      - name: Build the Mac app
+        run: npx tauri build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZAP-Magazine-Studio-mac-intel
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+          retention-days: 30

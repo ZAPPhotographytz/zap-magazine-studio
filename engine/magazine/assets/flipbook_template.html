@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<meta name="claude:search" content="A wedding magazine flipbook by ZAP Photography. Readers turn the pages of the couple's wedding issue with a page-curl animation, arrow buttons, keys or swipes. A dark backdrop with a centred two-page spread on wide screens and single pages on phones.">
+<style>
+/* VOICE: quiet, luxurious, the magazine speaks, the frame stays silent
+   IDEA: a printed fashion magazine lying open on a dark table
+   PICTURE: the open spread itself, as large as the screen allows
+   COLOUR and TYPE: espresso ground, ivory text, antique gold accent; Bodoni Moda + Inter
+   LAYOUT: slim header, the book centred, a thin control rail below */
+:root{color-scheme:dark;--bg:__BG__;--ink:#f4f0e7;--mute:#c5b39d;--gold:__ACCENT__}
+:root[data-theme=light]{--bg:#e9e2d4;--ink:#30251f;--mute:#6b5a48;--gold:#8a6f45;color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:radial-gradient(ellipse at 50% 40%,color-mix(in srgb,var(--bg) 80%,#000 0%) 0%,var(--bg) 70%);color:var(--ink);font:15px/1.5 Inter,"Helvetica Neue",Arial,sans-serif;overflow-x:clip;display:flex;flex-direction:column}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:ital,wght@0,400;1,400&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+</head>
+<body>
+<style>
+header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:16px max(4vw,16px) 6px}
+header h1{margin:0;font:400 clamp(20px,2.4vw,28px)/1.1 "Bodoni Moda",Didot,serif;letter-spacing:.01em}
+header h1 i{color:var(--mute)}
+header p{margin:0;color:var(--mute);font-size:13px}
+</style>
+<header>
+  <h1>__COUPLE__ <i>· __LABEL__</i></h1>
+  <p>__SUB__ · __CREDIT__</p>
+</header>
+
+<style>
+main{flex:1;display:flex;align-items:center;justify-content:center;padding:8px max(3vw,10px);min-height:0}
+#stage{width:min(100%,1180px);display:flex;justify-content:center}
+#book{margin:0 auto}
+#book .page{background:#f4f0e7}
+#book img{display:block;width:100%;height:100%;object-fit:contain}
+/* fallback when the page-flip library is unavailable: native snap scroller */
+#fallback{display:none;width:min(100%,560px);overflow-x:auto;scroll-snap-type:x mandatory;gap:12px;padding-bottom:8px}
+#fallback.on{display:flex}
+#fallback img{flex:0 0 100%;width:100%;scroll-snap-align:center;aspect-ratio:4/5;object-fit:contain;background:#f4f0e7;box-shadow:0 18px 40px #0007}
+#load{color:var(--mute);font-size:14px}
+</style>
+<main>
+  <div id="stage">
+    <p id="load">Opening the magazine…</p>
+    <div id="book"></div>
+    <div id="fallback" aria-label="Magazine pages"></div>
+  </div>
+</main>
+
+<style>
+nav{display:flex;align-items:center;justify-content:center;gap:14px;padding:6px 16px 18px}
+nav button{width:44px;height:44px;border-radius:50%;border:1px solid color-mix(in srgb,var(--gold) 70%,transparent);background:transparent;color:var(--ink);font:20px/1 "Bodoni Moda",serif;cursor:pointer}
+nav button:hover{background:color-mix(in srgb,var(--gold) 22%,transparent)}
+nav button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+nav button:disabled{opacity:.35;cursor:default}
+#count{min-width:120px;text-align:center;color:var(--mute);font-variant-numeric:tabular-nums;font-size:14px}
+#hint{color:var(--mute);font-size:13px;text-align:center;padding:0 16px 14px;margin:0}
+</style>
+<nav aria-label="Page controls">
+  <button id="prev" aria-label="Previous page">‹</button>
+  <span id="count">Cover</span>
+  <button id="next" aria-label="Next page">›</button>
+</nav>
+<p id="hint">Swipe, drag a page corner, or use the arrow keys to turn the pages.</p>
+
+<script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.js"></script>
+<script>
+{
+  const N = __N__;
+  const srcs = Array.from({length: N}, (_, i) => 'pages/p' + String(i + 1).padStart(2, '0') + '.jpg');
+  const count = document.getElementById('count');
+  const prev = document.getElementById('prev');
+  const next = document.getElementById('next');
+  const load = document.getElementById('load');
+  const label = i => i === 0 ? 'Cover' : 'Page ' + (i + 1) + ' of ' + N;
+
+  function fallback() {
+    load.remove();
+    const fb = document.getElementById('fallback');
+    fb.classList.add('on');
+    fb.innerHTML = srcs.map((s, i) => '<img src="' + s + '" alt="Magazine page ' + (i + 1) + '" loading="lazy">').join('');
+    const imgs = [...fb.children];
+    let cur = 0;
+    const go = i => { cur = Math.max(0, Math.min(N - 1, i)); imgs[cur].scrollIntoView({behavior: 'smooth', inline: 'center', block: 'nearest'}); upd(); };
+    const upd = () => { count.textContent = label(cur); prev.disabled = cur === 0; next.disabled = cur === N - 1; };
+    fb.addEventListener('scroll', () => { const i = Math.round(fb.scrollLeft / (fb.clientWidth + 12)); if (i !== cur) { cur = i; upd(); } }, {passive: true});
+    prev.onclick = () => go(cur - 1);
+    next.onclick = () => go(cur + 1);
+    document.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') go(cur - 1); if (e.key === 'ArrowRight') go(cur + 1); });
+    upd();
+  }
+
+  function flipbook() {
+    const book = document.getElementById('book');
+    // HTML mode: each page is a real <img>, so the browser draws it at the screen's full
+    // pixel density (sharp on phones and Retina displays). Canvas mode looked soft.
+    book.innerHTML = srcs.map((s, i) =>
+      '<div class="page"' + (i === 0 || i === N - 1 ? ' data-density="hard"' : '') + '>' +
+      '<img src="' + s + '" alt="Magazine page ' + (i + 1) + '" decoding="async"></div>').join('');
+    const pf = new St.PageFlip(book, {
+      width: 432, height: 540, size: 'stretch',
+      minWidth: 260, maxWidth: 1080, minHeight: 325, maxHeight: 1350,
+      showCover: true, usePortrait: true, mobileScrollSupport: true,
+      maxShadowOpacity: 0.45, drawShadow: true, flippingTime: 800
+    });
+    pf.loadFromHTML(book.querySelectorAll('.page'));
+    load.remove();
+    const upd = () => {
+      const i = pf.getCurrentPageIndex();
+      const portrait = pf.getOrientation() === 'portrait';
+      count.textContent = (!portrait && i > 0 && i < N - 1) ? 'Pages ' + (i + 1) + '–' + Math.min(i + 2, N) + ' of ' + N : label(i);
+      prev.disabled = i === 0;
+      next.disabled = i >= N - (portrait ? 1 : 2);
+    };
+    pf.on('flip', upd);
+    pf.on('changeOrientation', upd);
+    prev.onclick = () => pf.flipPrev();
+    next.onclick = () => pf.flipNext();
+    document.addEventListener('keydown', e => { if (e.key === 'ArrowLeft') pf.flipPrev(); if (e.key === 'ArrowRight') pf.flipNext(); });
+    upd();
+  }
+
+  // Size the book to the space available so a whole spread is always visible.
+  function fit() {
+    const stage = document.getElementById('stage');
+    const avail = window.innerHeight - 210;
+    const wide = window.innerWidth >= 760;
+    const pageH = Math.max(320, Math.min(avail, 1080));
+    const w = Math.min(stage.clientWidth, (pageH * 0.8) * (wide ? 2 : 1));
+    stage.style.width = w + 'px';
+  }
+  fit();
+  addEventListener('resize', () => { if (!window.St) fit(); });
+
+  try { if (window.St && St.PageFlip) flipbook(); else fallback(); }
+  catch (e) { document.getElementById('book').innerHTML = ''; fallback(); }
+}
+</script>
+</body>
+</html>

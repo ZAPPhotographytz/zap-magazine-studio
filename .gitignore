@@ -1,0 +1,10 @@
+node_modules/
+dist-engine/
+build-engine/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/icons/
+__pycache__/
+*.pyc
+.DS_Store
+*.spec

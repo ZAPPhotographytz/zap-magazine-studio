@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZAP Magazine Studio</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand" onclick="go('home')"><span class="mark">ZAP</span><span class="sub">Magazine Studio</span></div>
+  <nav class="steps" id="steps">
+    <button data-s="cull">1 · Cull</button>
+    <button data-s="choose" class="soon" title="Stage 3">2 · Choose</button>
+    <button data-s="story" class="soon" title="Stage 2">3 · Story</button>
+    <button data-s="pages">4 · Pages</button>
+    <button data-s="export" class="soon" title="Stage 4">5 · Export</button>
+  </nav>
+  <div class="right">
+    <span id="projname" class="projname"></span>
+    <button class="icon" title="Settings" onclick="openSettings()">⚙</button>
+  </div>
+</header>
+
+<main id="view"></main>
+
+<div id="modal" class="modal hidden"><div class="sheet" id="modalBody"></div></div>
+<div id="busy" class="busy hidden">
+  <div class="busycard">
+    <div class="busytitle" id="busyTitle">Working</div>
+    <div class="track"><div class="fill" id="busyFill"></div></div>
+    <div class="busymsg" id="busyMsg"></div>
+  </div>
+</div>
+<div id="lightbox" class="lightbox hidden" onclick="if(event.target===this)closeLight()">
+  <button class="lb-nav l" onclick="lightStep(-1)">‹</button>
+  <figure><img id="lbImg"><figcaption id="lbCap"></figcaption></figure>
+  <button class="lb-nav r" onclick="lightStep(1)">›</button>
+  <button class="lb-close" onclick="closeLight()">×</button>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>
