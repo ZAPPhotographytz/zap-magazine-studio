@@ -126,13 +126,13 @@ def claude_cull(job, client, model, root, photos, by_proxy, names, tg, pages, us
     tags, album = {}, []
     batch = 3
     nb = math.ceil(len(sheets) / batch)
-    for bi in range(nb):
-        core.step(job, 0.05 + 0.55 * bi / max(1, nb), f"Claude is screening sheets {bi * batch + 1}-{min(len(sheets), (bi + 1) * batch)} of {len(sheets)}")
+    order = sorted(by_proxy)
+    def screen(bi):
         chunk = sheets[bi * batch:(bi + 1) * batch]
         files_here = []
         for s in chunk:
             k = int(re.search(r"_(\d+)\.jpg$", s.name).group(1)) - 1
-            files_here += [p for p in sorted(by_proxy)][k * per:(k + 1) * per]
+            files_here += order[k * per:(k + 1) * per]
         notes = []
         for pf in files_here:
             ph = photos[by_proxy[pf]]
@@ -148,11 +148,21 @@ def claude_cull(job, client, model, root, photos, by_proxy, names, tg, pages, us
             f"Also list frames you are unsure about (closed eyes, soft focus on the subject) as review.\n"
             'Answer with JSON only: {"keep":[{"file":"..","scene":"..","role":"..","score":4,"note":".."}],'
             '"review":[{"file":"..","reason":".."}]}'}]
-        out = _ask(client, model, content, usage=usage)
-        valid = set(files_here)
-        for k in out.get("keep", []):
-            if k.get("file") in valid:
-                nm = by_proxy[k["file"]]; tags[nm] = k; album.append(nm)
+        return files_here, _ask(client, model, content, usage=usage)
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    done = 0
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = [ex.submit(screen, bi) for bi in range(nb)]
+        core.step(job, 0.05, f"Claude is screening {len(sheets)} contact sheets")
+        for fu in as_completed(futs):
+            files_here, out = fu.result()
+            done += 1
+            core.step(job, 0.05 + 0.55 * done / max(1, nb), f"Claude has screened {min(len(sheets), done * batch)} of {len(sheets)} contact sheets")
+            valid = set(files_here)
+            for k in out.get("keep", []):
+                if k.get("file") in valid:
+                    nm = by_proxy[k["file"]]; tags[nm] = k; album.append(nm)
+    album = sorted(set(album), key=names.index)
     # ------------------------------------------------------------------ pass 2
     core.step(job, 0.62, "Claude is choosing the highlights and the story order")
     ranked = sorted(album, key=lambda n: (-int(tags[n].get("score", 3)), names.index(n)))

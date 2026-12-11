@@ -217,13 +217,22 @@ def prepare(job, slug: str) -> dict:
             done += 1
             if done % 10 == 0 or done == len(names):
                 step(job, 0.05 + 0.55 * done / len(names), f"Making previews {done} of {len(names)}")
-    step(job, 0.62, "Select-photos skill: contact sheets")
-    _run_script("make_contact_sheets", ["--input", str(prox), "--output-dir", str(an / "contact_sheets"),
-                                         "--cols", "6", "--rows", "5", "--thumb-width", "300", "--thumb-height", "220"])
-    step(job, 0.72, "Select-photos skill: sharpness, exposure and eye review")
-    _run_script("photo_quality_scan", ["--input", str(prox), "--output", str(an / "photo_metrics.json"),
-                                        "--review-dir", str(an), "--eye-review-dir", str(an / "eye_review"),
-                                        "--low-sharpness-count", "30", "--cascade-path", str(CASCADE)])
+    # Skill step 2: contact sheets (reused if a previous run already made them all)
+    import math as _m
+    cs_dir = an / "contact_sheets"
+    need = _m.ceil(len(names) / 30)
+    if len(list(cs_dir.glob("contact_sheet_*.jpg"))) != need:
+        step(job, 0.62, f"Select-photos skill: contact sheets ({need} sheets)")
+        shutil.rmtree(cs_dir, ignore_errors=True)
+        _run_script("make_contact_sheets", ["--input", str(prox), "--output-dir", str(cs_dir),
+                                             "--cols", "6", "--rows", "5", "--thumb-width", "300", "--thumb-height", "220"])
+    # Skill step 3: quality metrics + low-sharpness sheet for every photo. The eye review (face crops) runs later on
+    # Claude's picks only (skill step 6.5); running it on thousands of photos at once exhausts memory.
+    mf = an / "photo_metrics.json"
+    if not (mf.exists() and json.loads(mf.read_text()).get("count") == len(names)):
+        step(job, 0.72, f"Select-photos skill: sharpness and exposure scan of {len(names)} photos")
+        _run_script("photo_quality_scan", ["--input", str(prox), "--output", str(mf),
+                                            "--review-dir", str(an), "--low-sharpness-count", "30", "--cascade-path", str(CASCADE)])
     metrics = {m["file"]: m for m in json.loads((an / "photo_metrics.json").read_text())["items"]}
     # proxies are named <stem>.jpg; map metrics back to original names
     by_proxy = {v["proxy"]: k for k, v in photos.items()}
