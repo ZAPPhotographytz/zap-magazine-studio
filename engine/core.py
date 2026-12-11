@@ -75,6 +75,25 @@ def get_secret(name: str) -> str | None:
     f = HOME / f".{name}"
     return f.read_text().strip() if f.exists() else None
 
+# ----------------------------------------------------------------------------- log
+LOG_FILE = HOME / "logs" / "engine.log"
+_loglock = threading.Lock()
+
+def log(msg: str) -> None:
+    """Plain-text log at ~/ZAP Magazine Studio/logs/engine.log (kept under 5 MB)."""
+    try:
+        with _loglock:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            if LOG_FILE.exists() and LOG_FILE.stat().st_size > 5_000_000:
+                LOG_FILE.replace(LOG_FILE.with_suffix(".old.log"))
+            with open(LOG_FILE, "a") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg.rstrip() + "\n")
+    except Exception:
+        pass
+
+def log_exc(where: str) -> None:
+    log(where + "\n" + traceback.format_exc())
+
 # ----------------------------------------------------------------------------- jobs
 JOBS: dict[str, dict] = {}
 
@@ -84,11 +103,17 @@ def start_job(kind: str, fn, *args) -> str:
            "started": time.time()}
     JOBS[jid] = job
     def run():
+        log(f"job {kind} start {args}")
         try:
             job["result"] = fn(job, *args)
+            log(f"job {kind} done in {time.time() - job['started']:.0f}s")
             job["status"] = "done"; job["progress"] = 1.0
         except Exception as e:
-            job["status"] = "error"; job["error"] = str(e); job["trace"] = traceback.format_exc()
+            friendly = type(e).__name__ in ("CullError", "ValueError", "FileNotFoundError")
+            job["status"] = "error"
+            job["error"] = str(e) if friendly else f"Something went wrong ({type(e).__name__}: {e})."
+            job["trace"] = traceback.format_exc()
+            log(f"job {kind} failed\n" + job["trace"])
             print(job["trace"], file=sys.stderr)
     threading.Thread(target=run, daemon=True).start()
     return jid

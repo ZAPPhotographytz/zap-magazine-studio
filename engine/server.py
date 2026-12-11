@@ -51,11 +51,14 @@ class H(BaseHTTPRequestHandler):
         try:
             if p.startswith("/api/") and not self._auth(): return self._err("not allowed", 403)
             if p == "/api/state":
-                return self._json({"settings": core.public_settings(), "projects": core.list_projects(), "home": str(core.HOME)})
+                return self._json({"settings": core.public_settings(), "projects": core.list_projects(), "home": str(core.HOME),
+                                   "log": str(core.LOG_FILE)})
             if p.startswith("/api/projects/"):
                 slug = p.split("/")[3]
                 pj = core.load_project(slug); pj.pop("originals", None)
                 return self._json({"slug": slug, "project": pj, "photos": core.photos_of(slug)})
+            if p.startswith("/api/estimate/"):
+                return self._json(cull.estimate(p.split("/")[3]))
             if p.startswith("/api/jobs/"):
                 j = core.JOBS.get(p.split("/")[3])
                 return self._json({k: v for k, v in j.items() if k != "trace"} if j else {"error": "no job"})
@@ -77,7 +80,7 @@ class H(BaseHTTPRequestHandler):
             if UI.resolve() not in f.parents and f != UI.resolve() / "index.html" or not f.is_file(): return self._err("not found", 404)
             return self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "text/plain")
         except FileNotFoundError as e: self._err(str(e), 404)
-        except Exception as e: self._err(str(e), 500)
+        except Exception as e: core.log_exc("GET " + p); self._err(str(e), 500)
 
     # ------------------------------------------------------------------ POST / PATCH
     def do_POST(self):
@@ -108,7 +111,7 @@ class H(BaseHTTPRequestHandler):
             return self._err("unknown", 404)
         except KeyError as e: self._err(f"missing {e}")
         except (ValueError, FileNotFoundError) as e: self._err(str(e))
-        except Exception as e: self._err(str(e), 500)
+        except Exception as e: core.log_exc("POST " + p); self._err(str(e), 500)
 
 def _watch_parent():
     """Quit when the app that started us is gone (so no engine is left running)."""
@@ -118,7 +121,41 @@ def _watch_parent():
         time.sleep(2)
         if os.getppid() != ppid: os._exit(0)
 
+def selftest() -> int:
+    """Run by the build server on the packaged engine: every Mac-specific piece must work before an app is published."""
+    import tempfile, json as _j
+    from PIL import Image
+    ok = True
+    def check(name, fn):
+        nonlocal ok
+        try: print("OK  ", name, fn() or ""); 
+        except Exception as e: ok = False; print("FAIL", name, type(e).__name__, e)
+    import cv2
+    check("opencv face detector (skill eye review)", lambda: (cv2.__version__, cv2.CascadeClassifier(str(core.CASCADE)).empty() is False or (_ for _ in ()).throw(RuntimeError("cascade empty"))))
+    check("onnxruntime (cover cut-out)", lambda: __import__("onnxruntime").__version__)
+    check("anthropic", lambda: __import__("anthropic").__version__)
+    check("keyring", lambda: type(__import__("keyring").get_keyring()).__name__)
+    check("certifi", lambda: __import__("certifi").where())
+    def flow():
+        d = Path(tempfile.mkdtemp()); src = d / "src"; src.mkdir()
+        for i in range(12):
+            Image.new("RGB", (1200 + i, 800), (40 * (i % 6), 90, 140)).save(src / f"T{i:03d}.jpg")
+        os.environ["ZMS_HOME"] = str(d / "home")
+        core.HOME = d / "home"; core.PROJECTS = core.HOME / "Projects"
+        slug = core.create_project("Self Test", str(src)); core.prepare(None, slug)
+        core._run_script("photo_quality_scan", ["--input", str(core.pdir(slug) / "03_analysis" / "proxies"), "--output", str(d / "m.json"),
+                                                 "--eye-review-dir", str(d / "eyes"), "--cascade-path", str(core.CASCADE)])
+        r = cull.cull(None, slug, 20); p = plan.render_preview(None, slug)
+        import wedding_magazine as wm
+        files = [str(core.pdir(slug) / "04_plan" / "preview" / x["file"]) for x in p["pages"]]
+        wm.jpegs_to_pdf(files, str(d / "t.pdf"), 576, 720, "t", "t")
+        return f"{len(p['pages'])} pages, eye sheets {len(list((d / 'eyes').glob('*.jpg')))}, pdf {os.path.getsize(d / 't.pdf')} bytes"
+    check("prepare, skill scan, eye review, demo cull, layout, PDF", flow)
+    print("SELFTEST", "PASSED" if ok else "FAILED")
+    return 0 if ok else 1
+
 def main():
+    if "--selftest" in sys.argv: sys.exit(selftest())
     if TOKEN: threading.Thread(target=_watch_parent, daemon=True).start()
     port = int(os.environ.get("ZMS_PORT", "8765"))
     srv = ThreadingHTTPServer(("127.0.0.1", port), H)

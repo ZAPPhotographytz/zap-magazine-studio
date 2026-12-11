@@ -30,6 +30,8 @@ jobs:
             --exclude-module scipy --exclude-module matplotlib --exclude-module torch --exclude-module pandas \
             --add-data "engine/select_photos:select_photos" --add-data "engine/magazine:magazine" \
             engine/server.py
+          # self-test of every Mac-specific piece (face detector, cut-out, Claude library, Keychain, PDF)
+          ./dist-engine/zms-engine/zms-engine --selftest
           # smoke test: the engine starts and answers
           (ZMS_HOME=$RUNNER_TEMP/zms ZMS_PORT=8799 ./dist-engine/zms-engine/zms-engine &) ; sleep 8
           curl -sf http://127.0.0.1:8799/api/state

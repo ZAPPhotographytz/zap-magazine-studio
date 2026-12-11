@@ -54,9 +54,11 @@ async function openProject(slug) {
   S.pages = S.proj.issue?.pages || 30;
   S.view = S.proj.status === "importing" ? "home" : (S.proj.preview && S.proj.status === "culled" ? "cull" : "cull");
   if (S.proj.status === "importing") {
-    await runJob("Preparing photos", () => api(`/api/projects/${slug}/prepare`, {}));
+    try { await runJob("Preparing photos", () => api(`/api/projects/${slug}/prepare`, {})); }
+    catch (e) { showError(e.message); return; }
     return openProject(slug);
   }
+  S._filterSet = false; _names = null;
   (async function start() {
   // the engine takes a few seconds to start inside the app
   for (let i = 0; i < 60; i++) {
@@ -138,7 +140,7 @@ async function createProject() {
   try {
     const r = await runJob("Preparing photos", async () => { const j = await api("/api/projects", { name, source, kind: S.np.kind }); S.slug = j.slug; return j; });
     await openProject(S.slug);
-  } catch (e) { toast(e.message, true); renderHome(); }
+  } catch (e) { showError(e.message); renderHome(); }
 }
 
 function openSettings() {
@@ -162,136 +164,185 @@ async function saveSettings() {
 const sel = () => S.proj.selection || {};
 const chapters = () => (S.proj.issue = S.proj.issue || {}, S.proj.issue.chapters = S.proj.issue.chapters || []);
 const picked = () => new Set(chapters().flatMap(c => c.files));
-function names() { return Object.keys(S.photos).sort(); }
+let _names = null;
+function names() { return _names && _names.n === Object.keys(S.photos).length ? _names.list : (_names = { n: Object.keys(S.photos).length, list: Object.keys(S.photos).sort() }).list; }
+function reviewSet() { return new Set((sel().review || []).map(r => r.file)); }
 function filtered() {
-  const all = names(), p = picked(), a = new Set(sel().album || []), rv = new Set((sel().review || []).map(r => r.file));
+  const all = names(), p = picked(), a = new Set(sel().album || []), rv = reviewSet();
   return ({
-    all: all, picks: all.filter(n => p.has(n)), album: all.filter(n => a.has(n)),
-    review: all.filter(n => rv.has(n) || (S.photos[n].flags || []).length), rest: all.filter(n => !p.has(n)),
-  })[S.filter];
+    all: () => all, picks: () => chapters().flatMap(c => c.files), album: () => all.filter(n => a.has(n)),
+    review: () => all.filter(n => rv.has(n) || (S.photos[n].flags || []).length), rest: () => all.filter(n => !p.has(n)),
+  })[S.filter]();
 }
+const CHUNK = 300;
 function renderCull() {
-  const p = picked(), a = new Set(sel().album || []);
-  const rvN = names().filter(n => (sel().review || []).some(r => r.file === n) || (S.photos[n].flags || []).length).length;
-  const tabs = [["all", "All", names().length], ["picks", "Magazine picks", p.size], ["album", "Album select", a.size], ["review", "Check", rvN], ["rest", "Not picked", names().length - p.size]];
-  const culled = S.proj.status === "culled";
-  const usage = sel().usage, mode = sel().mode;
-  const list = filtered();
+  if (S.proj.status === "culled" && !S._filterSet) { S.filter = "picks"; S._filterSet = true; }
   $("#view").innerHTML = `
   <section class="cull">
     <div class="left" id="left">
       <div class="tools">
-        <div class="tabs">${tabs.map(([k, l, n]) => `<button class="${S.filter === k ? "on" : ""}" onclick="S.filter='${k}';renderCull()">${l}<i>${n}</i></button>`).join("")}</div>
+        <div class="tabs" id="tabs"></div>
         <div class="size">Size <input type="range" min="110" max="320" value="${S.tw}" oninput="S.tw=+this.value;$('#grid').style.setProperty('--tw',this.value+'px')"></div>
       </div>
-      <div class="grid" id="grid" style="--tw:${S.tw}px">${list.map(n => tile(n, p, a)).join("") || `<div class="empty">Nothing here</div>`}</div>
+      <div class="grid" id="grid" style="--tw:${S.tw}px"></div>
+      <div id="more" style="height:40px"></div>
     </div>
-    <aside class="side">
-      <h3>The issue</h3>
-      <div class="sum">${p.size} photos in ${chapters().length} chapters · about ${estPages()} pages</div>
-      <div class="runbox">
-        <div class="row"><div class="seg" id="pgSeg">${[20, 30, 40].map(n => `<button class="${S.pages === n ? "on" : ""}" onclick="S.pages=${n};renderCull()">${n} pages</button>`).join("")}</div></div>
-        <div class="row" style="margin-top:12px"><button class="btn gold" style="flex:1" onclick="runCull()">${culled ? "Cull again with Claude" : "Cull with Claude"}</button></div>
-        <div class="note">${culled ? (mode === "claude" ? `Culled by Claude (select-photos skill). ${usage ? `${Math.round((usage.input || 0) / 1000)}k tokens in, ${Math.round((usage.output || 0) / 1000)}k out.` : ""}` : "Demo pick (no Claude key). Add your key in Settings for a real cull.")
-          : "Claude follows your select-photos skill: coverage, expression, composition, focus, no duplicates, closed-eye swaps."}</div>
-      </div>
-      ${culled ? `
-      <div class="label">Cover candidates</div>
-      <div class="covers">${(sel().cover_candidates || []).map(n => `<div class="c ${S.proj.issue.cover?.image === n ? "on" : ""}" style="background-image:url('${thumb(n)}')" onclick="setCover('${n}')" title="${esc(n)}"></div>`).join("") || `<span class="sum">Right-click a photo to make it a cover candidate.</span>`}</div>
-      <div class="label">Chapters <span style="text-transform:none;letter-spacing:0;color:var(--dim)">· click a chapter, then click photos to add them</span></div>
-      <div id="chaps">${chapters().map((c, i) => chap(c, i)).join("")}</div>
-      <button class="btn" onclick="addChapter()">+ Add chapter</button>
-      <div style="margin-top:22px"><button class="btn gold" style="width:100%" onclick="go('pages')">See the pages →</button></div>` : ""}
-    </aside>
+    <aside class="side" id="side"></aside>
   </section>`;
-  wireCull();
+  renderTabs(); renderGrid(); renderSide(); wireGrid();
 }
-function estPages() { const ch = chapters(); return ch.length ? 3 + ch.length + ch.reduce((s, c) => s + Math.max(0, c.files.length - 1), 0) : 0; }
+function renderTabs() {
+  const p = picked(), a = new Set(sel().album || []), rv = reviewSet();
+  const rvN = names().filter(n => rv.has(n) || (S.photos[n].flags || []).length).length;
+  const tabs = [["all", "All", names().length], ["picks", "Magazine picks", p.size], ["album", "Album select", a.size], ["review", "Check", rvN], ["rest", "Not picked", names().length - p.size]];
+  $("#tabs").innerHTML = tabs.map(([k, l, n]) => `<button class="${S.filter === k ? "on" : ""}" onclick="S.filter='${k}';renderGrid();renderTabs()">${l}<i>${n}</i></button>`).join("");
+}
+function renderGrid() {
+  const list = filtered(); S._list = list; S._shown = 0;
+  const g = $("#grid"); g.innerHTML = list.length ? "" : `<div class="empty">Nothing here</div>`;
+  $("#left").scrollTop = 0; moreGrid();
+}
+function moreGrid() {
+  const list = S._list, p = picked(), a = new Set(sel().album || []);
+  const next = list.slice(S._shown, S._shown + CHUNK);
+  if (!next.length) return;
+  $("#grid").insertAdjacentHTML("beforeend", next.map(n => tile(n, p, a)).join(""));
+  S._shown += next.length;
+}
+function wireGrid() {
+  const grid = $("#grid"), left = $("#left");
+  left.onscroll = () => { if (left.scrollTop + left.clientHeight > left.scrollHeight - 900) moreGrid(); };
+  grid.onclick = e => {
+    const el = e.target.closest(".ph"); if (!el) return;
+    const n = el.dataset.n;
+    if (e.target.dataset.z || S.proj.status !== "culled") return openLight(n, S._list);
+    togglePick(n);
+  };
+  grid.oncontextmenu = e => { const el = e.target.closest(".ph"); if (!el) return; e.preventDefault(); toggleCoverCand(el.dataset.n); };
+  grid.ondragstart = e => { const el = e.target.closest(".ph"); if (el) e.dataTransfer.setData("text/plain", el.dataset.n); };
+}
 function tile(n, p, a) {
   const ph = S.photos[n], t = (S.proj.tags || {})[n] || {};
   const inP = p.has(n), flags = ph.flags || [], rv = (sel().review || []).find(r => r.file === n);
   const isCov = (sel().cover_candidates || []).includes(n);
-  return `<div class="ph ${inP ? "pick" : (S.proj.status === "culled" && !a.has(n) ? "out" : "")}" data-n="${esc(n)}" draggable="${inP}" title="${esc(n)}${t.note ? " · " + esc(t.note) : ""}">
+  return `<div class="ph ${inP ? "pick" : (S.proj.status === "culled" && !a.has(n) ? "out" : "")}" data-n="${esc(n)}" draggable="true" title="${esc(n)}${t.note ? " · " + esc(t.note) : ""}">
     <img loading="lazy" src="${thumb(n)}">
     ${inP ? `<span class="badge">${esc(chapterOf(n)?.title || "")}</span>` : (a.has(n) ? `<span class="badge">album</span>` : "")}
     ${flags.length || rv ? `<span class="flag">${rv ? "eyes?" : flags.join(" ")}</span>` : ""}
     ${isCov ? `<span class="cv">cover</span>` : ""}
     <button class="zoom" data-z="1">⤢</button></div>`;
 }
+function refreshTile(n) {
+  const el = document.querySelector(`.ph[data-n="${CSS.escape(n)}"]`); if (!el) return;
+  el.outerHTML = tile(n, picked(), new Set(sel().album || []));
+}
 const chapterOf = n => chapters().find(c => c.files.includes(n));
+function estPages() { const ch = chapters(); return ch.length ? 3 + ch.length + ch.reduce((s, c) => s + Math.max(0, c.files.length - 1), 0) : 0; }
+function renderSide() {
+  const p = picked(), culled = S.proj.status === "culled", usage = sel().usage, mode = sel().mode;
+  const eye = sel().eye_check || "";
+  $("#side").innerHTML = `
+      <h3>The issue</h3>
+      <div class="sum">${p.size} photos in ${chapters().length} chapters · about ${estPages()} pages</div>
+      <div class="runbox">
+        <div class="row"><div class="seg">${[20, 30, 40].map(n => `<button class="${S.pages === n ? "on" : ""}" onclick="S.pages=${n};renderSide()">${n} pages</button>`).join("")}</div></div>
+        <div class="row" style="margin-top:12px"><button class="btn gold" style="flex:1" onclick="runCull()">${culled ? "Cull again with Claude" : "Cull with Claude"}</button></div>
+        <div class="note">${culled ? (mode === "claude" ? `Culled by Claude (select-photos skill).${usage ? ` ${Math.round((usage.input || 0) / 1000)}k tokens in, ${Math.round((usage.output || 0) / 1000)}k out.` : ""}${eye && eye !== "done" ? ` Eye check ${esc(eye.split(" (")[0])}.` : ""}` : "Demo pick (no Claude key). Add your key in Settings for a real cull.")
+          : "Claude follows your select-photos skill: coverage, expression, composition, focus, no duplicates, closed-eye swaps."}</div>
+      </div>
+      ${culled ? `
+      <div class="label">Cover candidates <span style="text-transform:none;letter-spacing:0;color:var(--dim)">· right-click a photo to add</span></div>
+      <div class="covers">${(sel().cover_candidates || []).map(n => `<div class="c ${S.proj.issue.cover?.image === n ? "on" : ""}" style="background-image:url('${thumb(n)}')" onclick="setCover('${esc(n)}')" title="${esc(n)}"></div>`).join("") || `<span class="sum">None yet</span>`}</div>
+      <div class="label">Chapters <span style="text-transform:none;letter-spacing:0;color:var(--dim)">· click a chapter, then click photos to add them</span></div>
+      <div id="chaps">${chapters().map((c, i) => chap(c, i)).join("")}</div>
+      <button class="btn" onclick="addChapter()">+ Add chapter</button>
+      <div style="margin-top:22px"><button class="btn gold" style="width:100%" onclick="go('pages')">See the pages →</button></div>` : ""}`;
+  wireSide();
+}
 function chap(c, i) {
-  return `<div class="chap ${i === S.active ? "active" : ""}" data-i="${i}" onclick="if(!event.target.closest('input,button,.t')){S.active=${i};renderCull()}">
+  return `<div class="chap ${i === S.active ? "active" : ""}" data-i="${i}" onclick="if(!event.target.closest('input,button,.t')){S.active=${i};renderSide()}">
     <div class="hd"><input value="${esc(c.title)}" onchange="chapters()[${i}].title=this.value;save()"><small>${c.files.length}</small>
       <button class="x" title="Remove chapter" onclick="removeChapter(${i})">✕</button></div>
     <div class="strip" data-i="${i}">${c.files.map(n => `<div class="t ${c.opener === n ? "op" : ""}" draggable="true" data-n="${esc(n)}" data-i="${i}" title="Double-click: make opener" style="background-image:url('${thumb(n)}')"></div>`).join("")}</div></div>`;
 }
-function wireCull() {
-  const grid = $("#grid");
-  grid.onclick = e => {
-    const el = e.target.closest(".ph"); if (!el) return;
-    const n = el.dataset.n;
-    if (e.target.dataset.z) return openLight(n, filtered());
-    if (S.proj.status !== "culled") return openLight(n, filtered());
-    togglePick(n);
-  };
-  grid.oncontextmenu = e => { const el = e.target.closest(".ph"); if (!el) return; e.preventDefault(); toggleCoverCand(el.dataset.n); };
-  // drag photos (grid or strips) into chapters
-  document.querySelectorAll("[draggable=true]").forEach(d => d.ondragstart = e => { e.dataTransfer.setData("text/plain", d.dataset.n); d.classList.add("dragging"); });
+function wireSide() {
+  document.querySelectorAll(".strip .t").forEach(d => d.ondragstart = e => e.dataTransfer.setData("text/plain", d.dataset.n));
   document.querySelectorAll(".strip").forEach(s => {
     s.ondragover = e => { e.preventDefault(); s.classList.add("over"); };
     s.ondragleave = () => s.classList.remove("over");
     s.ondrop = e => {
       e.preventDefault(); s.classList.remove("over");
-      const n = e.dataTransfer.getData("text/plain"); const to = +s.dataset.i;
-      const before = e.target.closest(".t")?.dataset.n;
-      moveTo(n, to, before);
+      const n = e.dataTransfer.getData("text/plain"); if (!n || !S.photos[n]) return;
+      moveTo(n, +s.dataset.i, e.target.closest(".t")?.dataset.n);
     };
   });
   document.querySelectorAll(".strip .t").forEach(t => {
-    t.ondblclick = () => { chapters()[+t.dataset.i].opener = t.dataset.n; save(); renderCull(); };
+    t.ondblclick = () => { chapters()[+t.dataset.i].opener = t.dataset.n; save(); renderSide(); };
     t.onclick = () => openLight(t.dataset.n, chapters()[+t.dataset.i].files);
   });
 }
+function afterChange(ns) { save(); renderSide(); renderTabs(); (ns || []).forEach(refreshTile); }
 function togglePick(n) {
   const c = chapterOf(n);
   if (c) { c.files = c.files.filter(x => x !== n); if (c.opener === n) c.opener = c.files[0] || null; }
   else {
     if (!chapters().length) chapters().push({ title: "Chapter 1", opener: null, files: [] });
-    const ch = chapters()[Math.min(S.active, chapters().length - 1)], order = names();
+    S.active = Math.min(S.active, chapters().length - 1);
+    const ch = chapters()[S.active], order = names();
     ch.files.push(n); ch.files.sort((a, b) => order.indexOf(a) - order.indexOf(b)); if (!ch.opener) ch.opener = ch.files[0];
   }
-  save(); renderCull();
+  afterChange([n]);
 }
 function moveTo(n, to, before) {
   chapters().forEach(c => { c.files = c.files.filter(x => x !== n); if (c.opener === n) c.opener = c.files[0] || null; });
   const ch = chapters()[to]; const idx = before ? ch.files.indexOf(before) : -1;
   if (idx >= 0) ch.files.splice(idx, 0, n); else ch.files.push(n);
   if (!ch.opener) ch.opener = n;
-  save(); renderCull();
+  afterChange([n]);
 }
-function addChapter() { chapters().push({ title: "New chapter", opener: null, files: [] }); S.active = chapters().length - 1; save(); renderCull(); }
+function addChapter() { chapters().push({ title: "New chapter", opener: null, files: [] }); S.active = chapters().length - 1; save(); renderSide(); }
 function removeChapter(i) {
   const c = chapters()[i]; if (c.files.length && !confirmInline(i)) return;
-  chapters().splice(i, 1); S.active = 0; save(); renderCull();
+  const gone = c.files.slice(); chapters().splice(i, 1); S.active = 0; afterChange(gone);
 }
 function confirmInline(i) { const el = document.querySelector(`.chap[data-i="${i}"] .x`); if (el.dataset.sure) return true; el.dataset.sure = 1; el.textContent = "remove?"; setTimeout(() => { if (el) { el.textContent = "✕"; delete el.dataset.sure; } }, 2500); return false; }
-function setCover(n) { S.proj.issue.cover = Object.assign({}, S.proj.issue.cover, { image: n }); save(); renderCull(); }
+function setCover(n) { S.proj.issue.cover = Object.assign({}, S.proj.issue.cover, { image: n }); save(); renderSide(); }
 function toggleCoverCand(n) {
   const s = sel(); s.cover_candidates = s.cover_candidates || [];
   s.cover_candidates = s.cover_candidates.includes(n) ? s.cover_candidates.filter(x => x !== n) : [...s.cover_candidates, n];
-  S.proj.selection = s; save({ selection: s }); renderCull();
+  S.proj.selection = s; save({ selection: s }); renderSide(); refreshTile(n);
 }
 let saveT;
 function save(extra) {
   clearTimeout(saveT);
-  saveT = setTimeout(() => api(`/api/projects/${S.slug}/update`, Object.assign({ issue: S.proj.issue }, extra || {})).catch(e => toast(e.message, true)), 250);
+  saveT = setTimeout(() => api(`/api/projects/${S.slug}/update`, Object.assign({ issue: S.proj.issue }, extra || {})).catch(e => showError(e.message)), 250);
 }
 async function runCull() {
+  if (!S.settings?.has_api_key) return startCull();
+  let est; try { est = await api("/api/estimate/" + S.slug); } catch (e) { return showError(e.message); }
+  $("#modalBody").innerHTML = `
+    <h2>Cull with Claude</h2>
+    <p style="color:var(--soft)">Claude will look at <b style="color:var(--ink)">${est.sheets} contact sheets</b> (${est.photos} photos), then choose about
+      ${S.pages === 20 ? "24-34" : S.pages === 40 ? "50-70" : "36-52"} photos for a ${S.pages}-page issue and check closed eyes.</p>
+    <p style="color:var(--soft)">Estimate: about <b style="color:var(--ink)">${Math.round(est.tokens / 1000)}k tokens</b> and ${est.minutes} minutes.
+      ${est.done ? `<br><span style="color:var(--brass2)">${est.done} of ${est.batches} batches are already done and will not be paid for again.</span>` : ""}</p>
+    <p style="color:var(--dim);font-size:12.5px">Every answer is saved as it arrives. If anything stops, press Cull again and it continues where it left off.</p>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn gold" onclick="closeModal();startCull()">Start</button></div>`;
+  $("#modal").classList.remove("hidden");
+}
+async function startCull() {
   try {
     const r = await runJob(S.settings?.has_api_key ? "Claude is culling" : "Demo cull", () => api(`/api/projects/${S.slug}/cull`, { pages: S.pages }));
     toast(`${r.highlights} magazine picks from ${r.album} album selects`);
-    S.filter = "picks"; await openProject(S.slug);
-  } catch (e) { toast(e.message, true); }
+    S.filter = "picks"; S._filterSet = true; await openProject(S.slug);
+  } catch (e) { showError(e.message); }
+}
+function showError(msg) {
+  $("#modalBody").innerHTML = `<h2>That didn't work</h2>
+    <p style="color:var(--ink);line-height:1.6">${esc(msg)}</p>
+    <p style="color:var(--dim);font-size:12.5px">A full report is saved in <b>ZAP Magazine Studio › logs › engine.log</b> in your home folder.</p>
+    <div class="actions"><button class="btn gold" onclick="closeModal()">OK</button></div>`;
+  $("#modal").classList.remove("hidden");
 }
 
 // ------------------------------------------------------------------ lightbox
@@ -304,7 +355,7 @@ function showLight() {
     ${S.proj.status === "culled" ? ` &nbsp; <button class="btn ${inP ? "" : "gold"}" onclick="togglePick('${esc(n)}');showLight()">${inP ? "Remove from magazine" : "Add to magazine"}</button> <kbd>P</kbd>` : ""}`;
 }
 function lightStep(d) { const L = S.light; L.i = (L.i + d + L.list.length) % L.list.length; showLight(); }
-function closeLight() { $("#lightbox").classList.add("hidden"); S.light = null; if (S.view === "cull") renderCull(); }
+function closeLight() { $("#lightbox").classList.add("hidden"); S.light = null; }
 document.addEventListener("keydown", e => {
   if (!S.light || $("#lightbox").classList.contains("hidden")) return;
   if (e.key === "ArrowRight") lightStep(1); else if (e.key === "ArrowLeft") lightStep(-1); else if (e.key === "Escape") closeLight();
@@ -342,7 +393,7 @@ const origOpen = openLight;
 openLight = function (n, list) { window.showLight = _showLight; origOpen(n, list); };
 async function makePreview() {
   try { await runJob("Laying out the pages", () => api(`/api/projects/${S.slug}/preview`, {})); await reload(); S.view = "pages"; render(); }
-  catch (e) { toast(e.message, true); }
+  catch (e) { showError(e.message); }
 }
 async function reload() { const j = await api("/api/projects/" + S.slug); S.proj = j.project; S.photos = j.photos; }
 

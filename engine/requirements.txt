@@ -1,6 +1,6 @@
 Pillow>=11
 numpy>=1.26
-opencv-python-headless>=4.9
+opencv-python-headless>=4.9,<5
 onnxruntime>=1.17
 anthropic>=0.40
 keyring>=25

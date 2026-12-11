@@ -253,7 +253,14 @@ def _seg_session():
         import urllib.request
         os.makedirs(MODEL_DIR, exist_ok=True)
         print("  downloading the person cut-out model (176 MB, once)...", flush=True)
-        tmp = path + ".part"; urllib.request.urlretrieve(MODEL_URL, tmp); os.replace(tmp, path)
+        import ssl, shutil as _sh
+        try:
+            import certifi; ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            ctx = ssl.create_default_context()
+        tmp = path + ".part"
+        with urllib.request.urlopen(MODEL_URL, context=ctx, timeout=60) as r, open(tmp, "wb") as f: _sh.copyfileobj(r, f, 1 << 20)
+        os.replace(tmp, path)
     _rembg = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
     return _rembg
 
