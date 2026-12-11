@@ -89,7 +89,7 @@ def write(job, slug: str, tone: str = "romantic", economy: bool = False) -> dict
             '"closing":{"title":"..","body":[".."]}}'}]
     cid = f"story_{key}"
     try:
-        ans = A.run([(cid, build, 5000)], "Claude is writing the story", 0.05, 0.9)[cid] or {}
+        ans = A.run([(cid, build, 16000)], "Claude is writing the story", 0.05, 0.9)[cid] or {}
     finally:
         cost = core.add_cost(slug, "Story" + (" (economy)" if economy else ""), model, usage, economy)
     titles = [c["title"] for c in chapters]

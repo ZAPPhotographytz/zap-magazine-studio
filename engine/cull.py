@@ -47,11 +47,13 @@ BALANCE_DEFAULT = {"details": "some", "families": True, "dance": "more", "ritual
 class CullError(Exception):
     pass
 
+MAX_OUT = 20000   # room for Claude's answer; you only pay for what is actually written
+
 def _client():
     key = core.get_secret("anthropic_api_key")
     if not key: return None
     import anthropic
-    return anthropic.Anthropic(api_key=key, max_retries=3, timeout=180)
+    return anthropic.Anthropic(api_key=key, max_retries=3, timeout=600)
 
 def _img_block(path: Path, max_edge=1568) -> dict:
     with Image.open(path) as im:
@@ -119,9 +121,11 @@ class Asker:
                 raise
 
     def ask_one(self, cid, content, max_tokens, label=""):
+        """One normal call. A cut-off answer (stop_reason max_tokens) is retried ONCE with more room, never repeated as is;
+        an unreadable answer is retried at most twice. Rate limits and overloads are waited out."""
         import anthropic
-        last = None
-        for attempt in range(6):
+        last = None; bad_json = 0; grew = False
+        for attempt in range(7):
             try:
                 t0 = time.time()
                 r = self.client.messages.create(model=self.model, max_tokens=max_tokens, system=SKILL_RULES,
@@ -129,10 +133,18 @@ class Asker:
                 self._add_usage(r.usage)
                 txt = "".join(getattr(b, "text", "") for b in r.content)
                 core.log(f"claude {label}: {r.usage.input_tokens} in / {r.usage.output_tokens} out, {time.time() - t0:.0f}s, stop={r.stop_reason}")
+                if r.stop_reason == "max_tokens":
+                    if grew or max_tokens >= MAX_OUT:
+                        raise CullError("Claude's answer was longer than the app allows. Please send me the log file.")
+                    max_tokens = MAX_OUT; grew = True
+                    core.log(f"claude {label}: answer was cut off; asking once more with room for {max_tokens} tokens")
+                    continue
                 try:
                     ans = parse_json(txt)
                 except Exception as e:
-                    last = e; core.log(f"claude {label}: answer was not JSON ({e}); asking again. Start: {txt[:200]!r}")
+                    last = e; bad_json += 1
+                    core.log(f"claude {label}: answer was not JSON ({e}); start: {txt[:200]!r}")
+                    if bad_json > 2: break
                     continue
                 self._cf(cid).write_text(json.dumps(ans, ensure_ascii=False))
                 return ans
@@ -145,7 +157,7 @@ class Asker:
             except anthropic.BadRequestError as e:
                 msg = getattr(e, "message", str(e))
                 if "credit" in msg.lower() or "billing" in msg.lower():
-                    raise CullError("Your Anthropic account has no credit left. Add credit at console.anthropic.com, then cull again; finished work is kept.")
+                    raise CullError("Your Anthropic account has no credit left. Add credit at console.anthropic.com and try again; finished work is kept.")
                 raise CullError(f"Claude could not read this request: {msg}")
             except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError, anthropic.APITimeoutError) as e:
                 last = e
@@ -156,8 +168,8 @@ class Asker:
                 except Exception: pass
                 core.log(f"claude {label}: {type(e).__name__}, waiting {wait}s (attempt {attempt + 1})")
                 time.sleep(min(wait, 120) * float(os.environ.get("ZMS_RETRY_SCALE", "1")))
-        raise CullError(f"Claude did not answer properly after several tries ({type(last).__name__}: {last}). "
-                        "Your finished work is saved: press Cull again to continue from here.")
+        raise CullError(f"Claude did not answer properly ({type(last).__name__}: {last}). "
+                        "Everything finished so far is saved: try again to continue from here.")
 
     def _batch(self, todo, out, label, p0, p1):
         import anthropic
@@ -194,6 +206,8 @@ class Asker:
             if e.result.type == "succeeded":
                 m = e.result.message; self._add_usage(m.usage)
                 txt = "".join(getattr(x, "text", "") for x in m.content)
+                if m.stop_reason == "max_tokens":
+                    core.log(f"economy {cid}: answer was cut off; will ask again with more room"); continue
                 try:
                     ans = parse_json(txt); self._cf(cid).write_text(json.dumps(ans, ensure_ascii=False)); out[cid] = ans
                 except Exception as ex:
@@ -205,7 +219,7 @@ class Asker:
         byid = {cid: (build, mt) for cid, build, mt in todo}
         for cid in [c for c in ids if out.get(c) is None]:
             build, mt = byid[cid]
-            out[cid] = self.ask_one(cid, build(), mt, f"{label} {cid} (retry)")
+            out[cid] = self.ask_one(cid, build(), MAX_OUT, f"{label} {cid} (retry)")
 
 # ----------------------------------------------------------------------------- helpers
 def _sheet(files: list[tuple[str, Path]], out: Path, cols=4, tw=380, th=300, title=""):
@@ -365,7 +379,7 @@ def claude_cull(job, client, model, economy, root, photos, names, cer, pj, tg, p
                 f"Quality hints from the skill's scan (only hints): {'; '.join(notes) or 'none'}\n"
                 f"For each kept frame give: f = file name, c = ceremony, r = role ({ROLES}), s = hero score 1-5, n = what happens in at most 6 words.\n"
                 'Answer with JSON only: {"keep":[{"f":"..","c":"..","r":"..","s":4,"n":".."}]}'}]
-        reqs.append((cid, build, 4000))
+        reqs.append((cid, build, 8000))
     ans = A.run(reqs, "Claude is screening the contact sheets", 0.03, 0.62)
     tags, album = {}, []
     for cid, files_here in files_of.items():
@@ -405,7 +419,7 @@ def claude_cull(job, client, model, economy, root, photos, names, cer, pj, tg, p
             "Choose 3-4 cover candidates: portrait-orientation frames of the couple, faces clear, heads in the upper third.\n"
             'Answer with JSON only: {"chapters":[{"title":"..","opener":"file","files":["file",...]}],"cover_candidates":["file",...],"why":"one sentence"}'}]
     cid2 = f"p2_{pages}_{key}"
-    out2 = A.run([(cid2, build2, 6000)], "Claude is choosing the magazine photos", 0.64, 0.78)[cid2] or {}
+    out2 = A.run([(cid2, build2, 12000)], "Claude is choosing the magazine photos", 0.64, 0.78)[cid2] or {}
     chapters, highlights = [], []
     for ch in (out2.get("chapters") or []):
         if not isinstance(ch, dict): continue
@@ -493,7 +507,7 @@ def eye_check(job, A, an, photos, N, chapters, highlights, covers, album, tags):
             "List photos where a MAIN subject (bride, groom, or everyone in a group photo) has closed or half-closed eyes, "
             "or a clearly weak expression. Natural laughing eyes are fine. Ignore people in the background. "
             "Use the file name only (without the face number).\n"
-            'Answer with JSON only: {"flagged":[{"file":"..","reason":".."}]}'}], 2000))
+            'Answer with JSON only: {"flagged":[{"file":"..","reason":".."}]}'}], 4000))
     ans = A.run(reqs, "Eye check", 0.82, 0.88)
     flagged = []
     for a in ans.values():
@@ -512,7 +526,7 @@ def eye_check(job, A, an, photos, N, chapters, highlights, covers, album, tags):
         reqs.append((f"swap_{Path(N.label[old]).stem}", lambda sw=sw, old=old, reason=reason: [_img_block(sw), {"type": "text", "text":
             f"Swap candidates for {N.label[old]} (marked with *), flagged because: {reason}. "
             "Pick the neighbouring frame with the same moment and better eyes/expression, or keep the original if none is better. "
-            'Answer with JSON only: {"choice":"file name","reason":".."}'}], 600))
+            'Answer with JSON only: {"choice":"file name","reason":".."}'}], 2000))
     ans = A.run(reqs, "Eye check swaps", 0.9, 0.97)
     for old, reason in flagged:
         a = ans.get(f"swap_{Path(N.label[old]).stem}") or {}
