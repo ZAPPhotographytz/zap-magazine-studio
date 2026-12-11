@@ -23,8 +23,8 @@ def group_items(files: list[str], tags: dict, photos: dict, budget: int, manual:
             take = 4 if (n >= 4 and n != 5) else (3 if n in (3, 5) else n)
             items.append({"images": buf[:take]}); del buf[:take]
     for f in files:
-        role = (tags.get(f) or {}).get("role")
-        if role == "detail": buf.append(f); continue
+        role = str((tags.get(f) or {}).get("role") or "")
+        if role.startswith(("detail", "decor")): buf.append(f); continue
         flush(); items.append({"images": [f]})
     flush()
     # too many pages: pair neighbouring single portraits (lowest scores first)

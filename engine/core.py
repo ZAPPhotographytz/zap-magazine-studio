@@ -135,6 +135,13 @@ def pdir(slug: str) -> Path:
 def load_project(slug: str) -> dict:
     return json.loads((pdir(slug) / "project.json").read_text())
 
+_plock = threading.RLock()
+
+def update_project(slug: str, fn) -> dict:
+    """Read-modify-write under a lock, so the app and a running job never overwrite each other's changes."""
+    with _plock:
+        pj = load_project(slug); fn(pj); return save_project(slug, pj)
+
 def save_project(slug: str, data: dict) -> dict:
     data["updated"] = time.time()
     f = pdir(slug) / "project.json"
@@ -217,49 +224,81 @@ def make_proxy(src: Path, proxy: Path, thumb: Path) -> dict:
         p.thumbnail((480, 480), Image.LANCZOS); p.save(thumb, quality=82)
     return {"w": w, "h": h}
 
+def capture_time(path: Path) -> str | None:
+    """Camera capture time (EXIF DateTimeOriginal + sub-seconds) as a sortable string, or None."""
+    try:
+        with Image.open(path) as im:
+            ex = im.getexif()
+            sub = ex.get_ifd(0x8769)
+            t = sub.get(36867) or sub.get(36868) or ex.get(306)
+            if not t: return None
+            ss = str(sub.get(37521) or sub.get(37522) or "0").strip()
+            return str(t).strip().replace(":", "-", 2) + "." + ss.zfill(3)[:3]
+    except Exception:
+        return None
+
+def ordered_label(i: int, proxy: str) -> str:
+    return f"{i + 1:05d}_{proxy}"
+
+DEFAULT_CEREMONIES = ["Mandvo", "Pithi / Haldi", "Mehndi", "Garba / Sangeet", "Getting Ready", "Baraat",
+                      "Wedding Ceremony", "Couple Portraits", "Reception"]
+
 def prepare(job, slug: str) -> dict:
-    """Step 1-3 of the select-photos skill on fast previews of the originals:
-    contact sheets, quality metrics, low-sharpness sheet and eye review crops."""
+    """Skill steps 1-3 on fast previews of the originals: shooting order, contact sheets, quality metrics.
+    Everything already made is reused, so an interrupted or older project just continues."""
     root = pdir(slug); pj = load_project(slug)
     orig = root / "02_media" / "originals"
     an = root / "03_analysis"
     prox, th = an / "proxies", an / "thumbs"
     prox.mkdir(parents=True, exist_ok=True); th.mkdir(parents=True, exist_ok=True)
     names = sorted(os.listdir(orig))
+    old = photos_of(slug)
     photos = {}
     from concurrent.futures import ThreadPoolExecutor
     def one(nm):
         pn = proxy_name(nm)
         pp, tt = prox / pn, th / pn
+        o = old.get(nm, {})
+        t = o["t"] if "t" in o else capture_time(orig / nm)
         if pp.exists() and tt.exists():
+            if "w" in o: return nm, {"w": o["w"], "h": o["h"], "t": t}
             with Image.open(pp) as im: pw, ph = im.size
-            return nm, {"w": pw, "h": ph, "cached": True}
-        return nm, make_proxy(orig / nm, pp, tt)
+            return nm, {"w": pw, "h": ph, "t": t}
+        return nm, dict(make_proxy(orig / nm, pp, tt), t=t)
     done = 0
     with ThreadPoolExecutor(max_workers=max(2, (os.cpu_count() or 2))) as ex:
         for nm, info in ex.map(one, names):
-            photos[nm] = {"file": nm, "proxy": proxy_name(nm), **{k: v for k, v in info.items() if k != "cached"}}
+            photos[nm] = {"file": nm, "proxy": proxy_name(nm), **info}
             done += 1
-            if done % 10 == 0 or done == len(names):
-                step(job, 0.05 + 0.55 * done / len(names), f"Making previews {done} of {len(names)}")
-    # Skill step 2: contact sheets (reused if a previous run already made them all)
+            if done % 20 == 0 or done == len(names):
+                step(job, 0.03 + 0.5 * done / len(names), f"Making previews {done} of {len(names)}")
+    # Shooting order: camera capture time (so a second shooter's frames fall into place), then file name
+    timeline = sorted(names, key=lambda n: (photos[n]["t"] or "9999", n))
+    for i, n in enumerate(timeline): photos[n]["i"] = i
+    # Skill step 2: contact sheets in shooting order (a folder of links named 00001_<file> keeps the skill script unchanged)
     import math as _m
+    ordered = an / "ordered"
+    want = {ordered_label(photos[n]["i"], photos[n]["proxy"]): photos[n]["proxy"] for n in names}
+    have = set(os.listdir(ordered)) if ordered.exists() else set()
+    if have != set(want):
+        shutil.rmtree(ordered, ignore_errors=True); ordered.mkdir(parents=True)
+        for lab, pr in want.items(): os.symlink(prox / pr, ordered / lab)
+        shutil.rmtree(an / "contact_sheets", ignore_errors=True)
     cs_dir = an / "contact_sheets"
     need = _m.ceil(len(names) / 30)
     if len(list(cs_dir.glob("contact_sheet_*.jpg"))) != need:
-        step(job, 0.62, f"Select-photos skill: contact sheets ({need} sheets)")
+        step(job, 0.56, f"Select-photos skill: contact sheets in shooting order ({need} sheets)")
         shutil.rmtree(cs_dir, ignore_errors=True)
-        _run_script("make_contact_sheets", ["--input", str(prox), "--output-dir", str(cs_dir),
+        _run_script("make_contact_sheets", ["--input", str(ordered), "--output-dir", str(cs_dir),
                                              "--cols", "6", "--rows", "5", "--thumb-width", "300", "--thumb-height", "220"])
     # Skill step 3: quality metrics + low-sharpness sheet for every photo. The eye review (face crops) runs later on
-    # Claude's picks only (skill step 6.5); running it on thousands of photos at once exhausts memory.
+    # the magazine picks only (skill step 6.5); running it on thousands of photos at once exhausts memory.
     mf = an / "photo_metrics.json"
     if not (mf.exists() and json.loads(mf.read_text()).get("count") == len(names)):
-        step(job, 0.72, f"Select-photos skill: sharpness and exposure scan of {len(names)} photos")
+        step(job, 0.7, f"Select-photos skill: sharpness and exposure scan of {len(names)} photos")
         _run_script("photo_quality_scan", ["--input", str(prox), "--output", str(mf),
                                             "--review-dir", str(an), "--low-sharpness-count", "30", "--cascade-path", str(CASCADE)])
-    metrics = {m["file"]: m for m in json.loads((an / "photo_metrics.json").read_text())["items"]}
-    # proxies are named <stem>.jpg; map metrics back to original names
+    metrics = {m["file"]: m for m in json.loads(mf.read_text())["items"]}
     by_proxy = {v["proxy"]: k for k, v in photos.items()}
     edges = sorted(m["edge_score"] for m in metrics.values()) or [0]
     low_cut = edges[max(0, int(len(edges) * 0.08) - 1)]
@@ -270,13 +309,43 @@ def prepare(job, slug: str) -> dict:
         ph.update(luma=m["mean_luma"], contrast=m["contrast"], edge=m["edge_score"])
         ph["flags"] = [f for f, c in (("soft", m["edge_score"] <= low_cut), ("dark", m["mean_luma"] < 45), ("bright", m["mean_luma"] > 215)) if c]
     for nm, ph in photos.items():
-        if "w" in ph and "h" in ph:
-            # original size (proxy size if cached). Orientation from the proxy is reliable.
-            ph["orient"] = "portrait" if ph["h"] > ph["w"] * 1.05 else ("landscape" if ph["w"] > ph["h"] * 1.05 else "square")
-    (root / "03_analysis" / "photos.json").write_text(json.dumps(photos, indent=0))
-    pj = load_project(slug); pj["status"] = "ready_to_cull"; save_project(slug, pj)
-    step(job, 1.0, "Ready to cull")
-    return {"count": len(photos)}
+        ph["orient"] = "portrait" if ph["h"] > ph["w"] * 1.05 else ("landscape" if ph["w"] > ph["h"] * 1.05 else "square")
+    (an / "photos.json").write_text(json.dumps(photos, separators=(",", ":")))
+    def fin(pj):
+        if pj.get("status") in (None, "importing", "ready_to_cull"): pj["status"] = "ready_to_cull"
+        pj.setdefault("ceremonies", list(DEFAULT_CEREMONIES)); pj.setdefault("markers", {}); pj.setdefault("assign", {})
+    update_project(slug, fin)
+    step(job, 1.0, "Ready")
+    return {"count": len(photos), "with_time": sum(1 for p in photos.values() if p["t"])}
+
+def needs_prepare(photos: dict) -> bool:
+    return bool(photos) and any("i" not in p for p in photos.values())
+
+def ceremony_map(pj: dict, photos: dict) -> dict:
+    """photo -> ceremony: your direct assignments first, else the last 'starts here' marker before it in shooting order."""
+    markers = pj.get("markers") or {}; assign = pj.get("assign") or {}
+    cur, out = None, {}
+    for n in sorted(photos, key=lambda n: photos[n].get("i", 0)):
+        if n in markers: cur = markers[n] or None
+        out[n] = assign.get(n) or cur
+    return out
+
+# ----------------------------------------------------------------------------- costs
+PRICES = {  # USD per million tokens (standard). Economy = Batch API, half price.
+    "claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50),
+}
+def usd(model: str, tin: int, tout: int, economy=False) -> float:
+    pi, po = PRICES.get(model, (2.0, 10.0))
+    c = (tin * pi + tout * po) / 1e6
+    return round(c * (0.5 if economy else 1.0), 4)
+
+def add_cost(slug: str, what: str, model: str, usage: dict, economy: bool) -> float:
+    c = usd(model, usage.get("input", 0), usage.get("output", 0), economy)
+    if usage.get("input", 0) or usage.get("output", 0):
+        update_project(slug, lambda pj: pj.setdefault("costs", []).append(
+            {"what": what, "model": model, "economy": economy, "usd": c, "input": usage.get("input", 0),
+             "output": usage.get("output", 0), "at": time.time()}))
+    return c
 
 def photos_of(slug: str) -> dict:
     f = pdir(slug) / "03_analysis" / "photos.json"

@@ -56,9 +56,13 @@ class H(BaseHTTPRequestHandler):
             if p.startswith("/api/projects/"):
                 slug = p.split("/")[3]
                 pj = core.load_project(slug); pj.pop("originals", None)
-                return self._json({"slug": slug, "project": pj, "photos": core.photos_of(slug)})
+                ph = core.photos_of(slug)
+                pj.setdefault("ceremonies", list(core.DEFAULT_CEREMONIES)); pj.setdefault("markers", {}); pj.setdefault("assign", {})
+                return self._json({"slug": slug, "project": pj, "photos": ph, "needs_prepare": core.needs_prepare(ph),
+                                   "spent": round(sum(c.get("usd", 0) for c in pj.get("costs", [])), 2)})
             if p.startswith("/api/estimate/"):
-                return self._json(cull.estimate(p.split("/")[3]))
+                q = urllib.parse.parse_qs(u.query)
+                return self._json(cull.estimate(p.split("/")[3], int(q.get("pages", ["30"])[0])))
             if p.startswith("/api/jobs/"):
                 j = core.JOBS.get(p.split("/")[3])
                 return self._json({k: v for k, v in j.items() if k != "trace"} if j else {"error": "no job"})
@@ -98,16 +102,19 @@ class H(BaseHTTPRequestHandler):
             if len(parts) >= 5 and parts[2] == "projects":
                 slug, action = parts[3], parts[4]
                 if action == "prepare": return self._json({"job": core.start_job("prepare", core.prepare, slug)})
-                if action == "cull": return self._json({"job": core.start_job("cull", cull.cull, slug, int(b.get("pages", 30)))})
+                if action == "cull": return self._json({"job": core.start_job("cull", cull.cull, slug, int(b.get("pages", 30)),
+                                                                              bool(b.get("economy")), b.get("balance"))})
                 if action == "preview": return self._json({"job": core.start_job("preview", plan.render_preview, slug)})
                 if action == "update":
-                    pj = core.load_project(slug)
-                    for k in ("issue", "facts", "selection", "story", "tags"):
-                        if k in b:
-                            if isinstance(b[k], dict) and isinstance(pj.get(k), dict): pj[k].update(b[k])
-                            else: pj[k] = b[k]
-                    core.save_project(slug, pj); pj.pop("originals", None)
-                    return self._json({"ok": True, "project": pj})
+                    def upd(pj):
+                        for k in ("issue", "facts", "selection", "story", "tags", "balance"):
+                            if k in b:
+                                if isinstance(b[k], dict) and isinstance(pj.get(k), dict): pj[k].update(b[k])
+                                else: pj[k] = b[k]
+                        for k in ("ceremonies", "markers", "assign"):   # replaced whole
+                            if k in b: pj[k] = b[k]
+                    pj = core.update_project(slug, upd); pj = dict(pj); pj.pop("originals", None)
+                    return self._json({"ok": True})
             return self._err("unknown", 404)
         except KeyError as e: self._err(f"missing {e}")
         except (ValueError, FileNotFoundError) as e: self._err(str(e))

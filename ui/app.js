@@ -50,22 +50,17 @@ document.querySelectorAll("#steps button").forEach(b => b.onclick = () => go(b.d
 
 async function openProject(slug) {
   const j = await api("/api/projects/" + slug);
-  S.slug = slug; S.proj = j.project; S.photos = j.photos; S.active = 0;
-  S.pages = S.proj.issue?.pages || 30;
-  S.view = S.proj.status === "importing" ? "home" : (S.proj.preview && S.proj.status === "culled" ? "cull" : "cull");
-  if (S.proj.status === "importing") {
-    try { await runJob("Preparing photos", () => api(`/api/projects/${slug}/prepare`, {})); }
+  S.slug = slug; S.proj = j.project; S.photos = j.photos; S.active = 0; S.spent = j.spent || 0;
+  S.pages = S.proj.issue?.pages || 30; S.cer = null; S.sel = new Set();
+  _names = null; S._filterSet = false;
+  if (S.proj.status === "importing" || j.needs_prepare) {
+    try { await runJob(S.proj.status === "importing" ? "Preparing photos" : "Updating this project", () => api(`/api/projects/${slug}/prepare`, {})); }
     catch (e) { showError(e.message); return; }
     return openProject(slug);
   }
-  S._filterSet = false; _names = null;
-  (async function start() {
-  // the engine takes a few seconds to start inside the app
-  for (let i = 0; i < 60; i++) {
-    try { await api("/api/state"); break; } catch (e) { await new Promise(r => setTimeout(r, 500)); }
-  }
+  if (S.pendingJob) { const pj = S.pendingJob; S.pendingJob = null; }
+  S.view = "cull";
   render();
-})();
 }
 
 function render() {
@@ -96,7 +91,7 @@ async function renderHome() {
       </div>
     </section>`;
 }
-const statusText = s => ({ importing: "importing", ready_to_cull: "ready to cull", culled: "culled" }[s] || s || "");
+const statusText = s => ({ importing: "importing", ready_to_cull: "ready", culled: "culled" }[s] || s || "");
 
 function newProject() {
   S.np = { name: "", kind: "wedding", source: "" };
@@ -161,46 +156,74 @@ async function saveSettings() {
 }
 
 // ------------------------------------------------------------------ cull
+const COLORS = ["#C9A96E", "#8DB38B", "#7FA7C9", "#D98B5F", "#B58BC9", "#C9C26E", "#6EC9B5", "#C96E8D", "#9B9B9B", "#E2A86A", "#7A8CE0", "#A0C96E"];
 const sel = () => S.proj.selection || {};
 const chapters = () => (S.proj.issue = S.proj.issue || {}, S.proj.issue.chapters = S.proj.issue.chapters || []);
 const picked = () => new Set(chapters().flatMap(c => c.files));
+const cers = () => (S.proj.ceremonies = S.proj.ceremonies || []);
+const cerColor = c => c ? COLORS[Math.max(0, cers().indexOf(c)) % COLORS.length] : "#4A4540";
 let _names = null;
-function names() { return _names && _names.n === Object.keys(S.photos).length ? _names.list : (_names = { n: Object.keys(S.photos).length, list: Object.keys(S.photos).sort() }).list; }
+function names() {
+  const n = Object.keys(S.photos).length;
+  if (!_names || _names.n !== n) _names = { n, list: Object.keys(S.photos).sort((a, b) => (S.photos[a].i ?? 0) - (S.photos[b].i ?? 0) || a.localeCompare(b)) };
+  return _names.list;
+}
+function cerMap() {   // photo -> ceremony: direct assignment, else last "starts here" marker before it
+  const m = {}, mk = S.proj.markers || {}, as = S.proj.assign || {}; let cur = null;
+  for (const n of names()) { if (n in mk) cur = mk[n] || null; m[n] = as[n] || cur; }
+  return (S._cer = m);
+}
 function reviewSet() { return new Set((sel().review || []).map(r => r.file)); }
 function filtered() {
-  const all = names(), p = picked(), a = new Set(sel().album || []), rv = reviewSet();
-  return ({
-    all: () => all, picks: () => chapters().flatMap(c => c.files), album: () => all.filter(n => a.has(n)),
-    review: () => all.filter(n => rv.has(n) || (S.photos[n].flags || []).length), rest: () => all.filter(n => !p.has(n)),
+  const all = names(), p = picked(), a = new Set(sel().album || []), rv = reviewSet(), cm = S._cer || cerMap();
+  let L = ({
+    all: () => all, picks: () => all.filter(n => p.has(n)), more: () => all.filter(n => a.has(n) && !p.has(n)),
+    review: () => all.filter(n => rv.has(n) || (S.photos[n].flags || []).length), untagged: () => all.filter(n => !cm[n]),
   })[S.filter]();
+  if (S.cer) L = L.filter(n => cm[n] === S.cer);
+  if (S.hideSoft && S.filter !== "review") L = L.filter(n => !(S.photos[n].flags || []).length);
+  return L;
 }
 const CHUNK = 300;
 function renderCull() {
+  S.sel = S.sel || new Set(); cerMap();
   if (S.proj.status === "culled" && !S._filterSet) { S.filter = "picks"; S._filterSet = true; }
   $("#view").innerHTML = `
   <section class="cull">
     <div class="left" id="left">
       <div class="tools">
         <div class="tabs" id="tabs"></div>
+        <label class="chk"><input type="checkbox" ${S.hideSoft ? "checked" : ""} onchange="S.hideSoft=this.checked;renderGrid()"> Hide soft & dark</label>
         <div class="size">Size <input type="range" min="110" max="320" value="${S.tw}" oninput="S.tw=+this.value;$('#grid').style.setProperty('--tw',this.value+'px')"></div>
       </div>
+      <div id="cerbar" class="cerbar"></div>
       <div class="grid" id="grid" style="--tw:${S.tw}px"></div>
-      <div id="more" style="height:40px"></div>
+      <div style="height:90px"></div>
     </div>
     <aside class="side" id="side"></aside>
-  </section>`;
-  renderTabs(); renderGrid(); renderSide(); wireGrid();
+  </section>
+  <div id="selbar" class="selbar hidden"></div>
+  <div id="ctx" class="ctx hidden"></div>`;
+  renderTabs(); renderCerbar(); renderGrid(); renderSide(); wireGrid();
 }
 function renderTabs() {
-  const p = picked(), a = new Set(sel().album || []), rv = reviewSet();
-  const rvN = names().filter(n => rv.has(n) || (S.photos[n].flags || []).length).length;
-  const tabs = [["all", "All", names().length], ["picks", "Magazine picks", p.size], ["album", "Album select", a.size], ["review", "Check", rvN], ["rest", "Not picked", names().length - p.size]];
-  $("#tabs").innerHTML = tabs.map(([k, l, n]) => `<button class="${S.filter === k ? "on" : ""}" onclick="S.filter='${k}';renderGrid();renderTabs()">${l}<i>${n}</i></button>`).join("");
+  const all = names(), p = picked(), a = new Set(sel().album || []), rv = reviewSet(), cm = S._cer;
+  const n = (f) => f.length;
+  const tabs = [["all", "All", all.length], ["picks", "Magazine", p.size],
+    ...(a.size ? [["more", "More from Claude", all.filter(x => a.has(x) && !p.has(x)).length]] : []),
+    ["review", "Check", all.filter(x => rv.has(x) || (S.photos[x].flags || []).length).length],
+    ["untagged", "No ceremony", all.filter(x => !cm[x]).length]];
+  $("#tabs").innerHTML = tabs.map(([k, l, c]) => `<button class="${S.filter === k ? "on" : ""}" onclick="S.filter='${k}';renderGrid();renderTabs()">${l}<i>${c}</i></button>`).join("");
+}
+function renderCerbar() {
+  const cm = S._cer, counts = {}; names().forEach(n => { const c = cm[n] || ""; counts[c] = (counts[c] || 0) + 1; });
+  $("#cerbar").innerHTML = `<button class="${!S.cer ? "on" : ""}" onclick="S.cer=null;renderCerbar();renderGrid()">All ceremonies</button>` +
+    cers().map(c => `<button class="${S.cer === c ? "on" : ""}" onclick="S.cer=${JSON.stringify(c).replace(/"/g, "&quot;")};renderCerbar();renderGrid()"><span class="dot" style="background:${cerColor(c)}"></span>${esc(c)}<i>${counts[c] || 0}</i></button>`).join("");
 }
 function renderGrid() {
-  const list = filtered(); S._list = list; S._shown = 0;
-  const g = $("#grid"); g.innerHTML = list.length ? "" : `<div class="empty">Nothing here</div>`;
-  $("#left").scrollTop = 0; moreGrid();
+  cerMap(); const list = filtered(); S._list = list; S._shown = 0;
+  $("#grid").innerHTML = list.length ? "" : `<div class="empty">${S.filter === "picks" ? "No magazine photos yet. Click photos to add them, or cull with Claude." : "Nothing here"}</div>`;
+  $("#left").scrollTop = 0; moreGrid(); updateSelbar();
 }
 function moreGrid() {
   const list = S._list, p = picked(), a = new Set(sel().album || []);
@@ -209,59 +232,188 @@ function moreGrid() {
   $("#grid").insertAdjacentHTML("beforeend", next.map(n => tile(n, p, a)).join(""));
   S._shown += next.length;
 }
-function wireGrid() {
-  const grid = $("#grid"), left = $("#left");
-  left.onscroll = () => { if (left.scrollTop + left.clientHeight > left.scrollHeight - 900) moreGrid(); };
-  grid.onclick = e => {
-    const el = e.target.closest(".ph"); if (!el) return;
-    const n = el.dataset.n;
-    if (e.target.dataset.z || S.proj.status !== "culled") return openLight(n, S._list);
-    togglePick(n);
-  };
-  grid.oncontextmenu = e => { const el = e.target.closest(".ph"); if (!el) return; e.preventDefault(); toggleCoverCand(el.dataset.n); };
-  grid.ondragstart = e => { const el = e.target.closest(".ph"); if (el) e.dataTransfer.setData("text/plain", el.dataset.n); };
-}
 function tile(n, p, a) {
-  const ph = S.photos[n], t = (S.proj.tags || {})[n] || {};
+  const ph = S.photos[n], t = (S.proj.tags || {})[n] || {}, c = S._cer[n], mk = (S.proj.markers || {})[n];
   const inP = p.has(n), flags = ph.flags || [], rv = (sel().review || []).find(r => r.file === n);
   const isCov = (sel().cover_candidates || []).includes(n);
-  return `<div class="ph ${inP ? "pick" : (S.proj.status === "culled" && !a.has(n) ? "out" : "")}" data-n="${esc(n)}" draggable="true" title="${esc(n)}${t.note ? " · " + esc(t.note) : ""}">
+  const dim = S.proj.status === "culled" && !inP && !a.has(n) && S.filter === "all";
+  return `<div class="ph ${inP ? "pick" : ""} ${dim ? "out" : ""} ${S.sel.has(n) ? "selected" : ""}" data-n="${esc(n)}" draggable="true" title="${esc(n)}${t.note ? " · " + esc(t.note) : ""}${t.role ? " · " + esc(t.role) : ""}">
     <img loading="lazy" src="${thumb(n)}">
-    ${inP ? `<span class="badge">${esc(chapterOf(n)?.title || "")}</span>` : (a.has(n) ? `<span class="badge">album</span>` : "")}
+    ${mk !== undefined ? `<span class="marker" style="background:${cerColor(mk)}">▶ ${esc(mk || "no ceremony")}</span>` : ""}
+    ${inP ? `<span class="badge">in magazine</span>` : (a.has(n) ? `<span class="badge alt">Claude</span>` : "")}
     ${flags.length || rv ? `<span class="flag">${rv ? "eyes?" : flags.join(" ")}</span>` : ""}
     ${isCov ? `<span class="cv">cover</span>` : ""}
+    <span class="cer" style="background:${cerColor(c)}" title="${esc(c || "No ceremony")}"></span>
     <button class="zoom" data-z="1">⤢</button></div>`;
 }
 function refreshTile(n) {
   const el = document.querySelector(`.ph[data-n="${CSS.escape(n)}"]`); if (!el) return;
   el.outerHTML = tile(n, picked(), new Set(sel().album || []));
 }
+function wireGrid() {
+  const grid = $("#grid"), left = $("#left");
+  left.onscroll = () => { if (left.scrollTop + left.clientHeight > left.scrollHeight - 900) moreGrid(); hideCtx(); };
+  grid.onclick = e => {
+    const el = e.target.closest(".ph"); if (!el) return;
+    const n = el.dataset.n;
+    if (e.target.dataset.z) return openLight(n, S._list);
+    if (e.metaKey || e.ctrlKey) { S.sel.has(n) ? S.sel.delete(n) : S.sel.add(n); S._last = n; refreshTile(n); return updateSelbar(); }
+    if (e.shiftKey && S._last) {
+      const L = S._list, a = L.indexOf(S._last), b = L.indexOf(n);
+      if (a >= 0 && b >= 0) { L.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => { S.sel.add(x); refreshTile(x); }); }
+      return updateSelbar();
+    }
+    S._last = n; togglePick(n);
+  };
+  grid.oncontextmenu = e => { const el = e.target.closest(".ph"); if (!el) return; e.preventDefault(); showCtx(el.dataset.n, e.clientX, e.clientY); };
+  grid.ondragstart = e => { const el = e.target.closest(".ph"); if (el) e.dataTransfer.setData("text/plain", el.dataset.n); };
+}
+document.addEventListener("keydown", e => { if (e.key === "Escape" && S.view === "cull" && S.sel?.size && $("#lightbox").classList.contains("hidden")) clearSel(); });
+document.addEventListener("click", e => { if (!e.target.closest("#ctx")) hideCtx(); });
+function hideCtx() { const c = $("#ctx"); if (c) c.classList.add("hidden"); }
+function showCtx(n, x, y) {
+  const targets = S.sel.has(n) && S.sel.size > 1 ? [...S.sel] : [n];
+  const many = targets.length > 1, inP = picked().has(n), isCov = (sel().cover_candidates || []).includes(n);
+  const c = $("#ctx");
+  c.innerHTML = `
+    <div class="h">${many ? targets.length + " photos" : esc(n)}</div>
+    ${!many ? `<div class="sub">Ceremony starts here</div>${cers().map(cn => `<button onclick="markStart('${esc(n)}',${JSON.stringify(cn).replace(/"/g, "&quot;")})"><span class="dot" style="background:${cerColor(cn)}"></span>${esc(cn)}</button>`).join("")}
+      ${(S.proj.markers || {})[n] !== undefined ? `<button onclick="markStart('${esc(n)}',undefined)">✕ Remove this marker</button>` : ""}` : ""}
+    <div class="sub">${many ? "Set ceremony for these photos" : "This photo only"}</div>
+    <div class="row">${cers().map(cn => `<button class="chip" title="${esc(cn)}" onclick="assignCer(${JSON.stringify(targets).replace(/"/g, "&quot;")},${JSON.stringify(cn).replace(/"/g, "&quot;")})"><span class="dot" style="background:${cerColor(cn)}"></span>${esc(cn)}</button>`).join("")}
+      <button class="chip" onclick="assignCer(${JSON.stringify(targets).replace(/"/g, "&quot;")},null)">use marker</button></div>
+    <div class="sep"></div>
+    <button onclick="pickMany(${JSON.stringify(targets).replace(/"/g, "&quot;")},${!inP})">${inP && !many ? "Remove from magazine" : "Add to magazine"}</button>
+    ${!many ? `<button onclick="toggleCoverCand('${esc(n)}');hideCtx()">${isCov ? "Remove from cover candidates" : "Make cover candidate"}</button>
+    <button onclick="hideCtx();openLight('${esc(n)}',S._list)">View large</button>` : ""}`;
+  c.classList.remove("hidden");
+  const w = 300, h = Math.min(c.scrollHeight, innerHeight - 20);
+  c.style.left = Math.min(x, innerWidth - w - 10) + "px"; c.style.top = Math.max(10, Math.min(y, innerHeight - h - 10)) + "px";
+}
+function updateSelbar() {
+  const b = $("#selbar"); if (!b) return;
+  if (!S.sel.size) return b.classList.add("hidden");
+  const T = JSON.stringify([...S.sel]).replace(/"/g, "&quot;");
+  b.innerHTML = `<b>${S.sel.size} selected</b>
+    <button class="btn gold" onclick="pickMany(${T},true)">Add to magazine</button>
+    <button class="btn" onclick="pickMany(${T},false)">Remove from magazine</button>
+    <select onchange="if(this.value){assignCer(${T},this.value==='__marker'?null:this.value)}"><option value="">Set ceremony…</option>
+      ${cers().map(c => `<option>${esc(c)}</option>`).join("")}<option value="__marker">Use markers again</option></select>
+    <button class="btn ghost" onclick="clearSel()">Clear (Esc)</button>
+    <span class="hint">⌘-click adds one · Shift-click selects a range · right-click for more</span>`;
+  b.classList.remove("hidden");
+}
+function clearSel() { const s = [...S.sel]; S.sel.clear(); s.forEach(refreshTile); updateSelbar(); }
+function markStart(n, c) {
+  S.proj.markers = S.proj.markers || {};
+  if (c === undefined) delete S.proj.markers[n]; else S.proj.markers[n] = c;
+  hideCtx(); saveCer(); cerMap(); syncChapterTitles(); renderCerbar(); renderTabs(); renderGrid();
+  toast(c === undefined ? "Marker removed" : `${c} starts at this photo`);
+}
+function assignCer(list, c) {
+  S.proj.assign = S.proj.assign || {};
+  list.forEach(n => { if (c) S.proj.assign[n] = c; else delete S.proj.assign[n]; });
+  hideCtx(); saveCer(); cerMap(); renderCerbar(); renderTabs(); list.forEach(refreshTile);
+  toast(c ? `${list.length} photo${list.length > 1 ? "s" : ""} set to ${c}` : "Using the markers again");
+}
+function pickMany(list, add) {
+  hideCtx();
+  list.forEach(n => { const inP = !!chapterOf(n); if (add !== inP) togglePick(n, true); });
+  afterChange(list); clearSel();
+}
 const chapterOf = n => chapters().find(c => c.files.includes(n));
-function estPages() { const ch = chapters(); return ch.length ? 3 + ch.length + ch.reduce((s, c) => s + Math.max(0, c.files.length - 1), 0) : 0; }
+function chapterFor(n) {
+  // a photo goes to its ceremony's chapter (made if needed, in ceremony order); untagged photos go to the chosen chapter
+  const c = S._cer[n];
+  if (c) {
+    let ch = chapters().find(x => x.title === c);
+    if (!ch) {
+      ch = { title: c, opener: null, files: [] };
+      const order = cers(); const pos = chapters().findIndex(x => order.indexOf(x.title) > order.indexOf(c) || order.indexOf(x.title) < 0);
+      pos < 0 ? chapters().push(ch) : chapters().splice(pos, 0, ch);
+    }
+    return ch;
+  }
+  if (!chapters().length) chapters().push({ title: "Chapter 1", opener: null, files: [] });
+  return chapters()[Math.min(S.active, chapters().length - 1)];
+}
+function togglePick(n, quiet) {
+  const c = chapterOf(n);
+  if (c) { c.files = c.files.filter(x => x !== n); if (c.opener === n) c.opener = c.files[0] || null; }
+  else {
+    const ch = chapterFor(n), order = names();
+    ch.files.push(n); ch.files.sort((a, b) => order.indexOf(a) - order.indexOf(b)); if (!ch.opener) ch.opener = ch.files[0];
+  }
+  if (!quiet) afterChange([n]);
+}
+function syncChapterTitles() { /* chapters keep their own titles; nothing to do unless renamed */ }
+function estPages() { const ch = chapters().filter(c => c.files.length); return ch.length ? 3 + ch.length + ch.reduce((s, c) => s + Math.max(0, c.files.length - 1), 0) : 0; }
+const BAL = [["details", "Decor & details", [["none", "None"], ["few", "Few"], ["some", "Some"], ["many", "Many"]]],
+  ["families", "Both families", [[true, "Yes"], [false, "No"]]],
+  ["dance", "Dance & celebration", [["less", "Less"], ["normal", "Normal"], ["more", "More"]]],
+  ["rituals", "Rituals", [["normal", "Normal"], ["more", "More"]]],
+  ["portraits", "Couple portraits", [["few", "Few"], ["normal", "Normal"], ["more", "More"]]]];
+const balance = () => (S.proj.balance = Object.assign({ details: "some", families: true, dance: "more", rituals: "normal", portraits: "normal" }, S.proj.balance || {}));
+function setBal(k, v) { balance()[k] = v; api(`/api/projects/${S.slug}/update`, { balance: balance() }).catch(() => { }); renderSide(); }
 function renderSide() {
-  const p = picked(), culled = S.proj.status === "culled", usage = sel().usage, mode = sel().mode;
-  const eye = sel().eye_check || "";
+  const p = picked(), culled = S.proj.status === "culled", s = sel(), cm = S._cer;
+  const counts = {}; names().forEach(n => { const c = cm[n] || ""; counts[c] = (counts[c] || 0) + 1; });
+  const untagged = counts[""] || 0;
   $("#side").innerHTML = `
       <h3>The issue</h3>
-      <div class="sum">${p.size} photos in ${chapters().length} chapters · about ${estPages()} pages</div>
-      <div class="runbox">
-        <div class="row"><div class="seg">${[20, 30, 40].map(n => `<button class="${S.pages === n ? "on" : ""}" onclick="S.pages=${n};renderSide()">${n} pages</button>`).join("")}</div></div>
-        <div class="row" style="margin-top:12px"><button class="btn gold" style="flex:1" onclick="runCull()">${culled ? "Cull again with Claude" : "Cull with Claude"}</button></div>
-        <div class="note">${culled ? (mode === "claude" ? `Culled by Claude (select-photos skill).${usage ? ` ${Math.round((usage.input || 0) / 1000)}k tokens in, ${Math.round((usage.output || 0) / 1000)}k out.` : ""}${eye && eye !== "done" ? ` Eye check ${esc(eye.split(" (")[0])}.` : ""}` : "Demo pick (no Claude key). Add your key in Settings for a real cull.")
-          : "Claude follows your select-photos skill: coverage, expression, composition, focus, no duplicates, closed-eye swaps."}</div>
+      <div class="sum">${p.size} photos in ${chapters().filter(c => c.files.length).length} chapters · ${S.pages}-page issue${S.spent ? ` · spent on Claude: $${S.spent.toFixed(2)}` : ""}</div>
+
+      <div class="label">Ceremonies <span class="lh">· right-click the first photo of each: "starts here"</span></div>
+      <div class="cerlist">${cers().map((c, i) => `
+        <div class="ci"><span class="dot" style="background:${cerColor(c)}"></span>
+          <input value="${esc(c)}" onchange="renameCer(${i},this.value)"><small>${counts[c] || 0}</small>
+          <button title="Move up" onclick="moveCer(${i},-1)">↑</button><button title="Remove" onclick="delCer(${i})">✕</button></div>`).join("")}
+        <div class="ci add"><input id="newCer" placeholder="Add a ceremony…" onkeydown="if(event.key==='Enter')addCer()"><button onclick="addCer()">+</button></div>
       </div>
-      ${culled ? `
-      <div class="label">Cover candidates <span style="text-transform:none;letter-spacing:0;color:var(--dim)">· right-click a photo to add</span></div>
-      <div class="covers">${(sel().cover_candidates || []).map(n => `<div class="c ${S.proj.issue.cover?.image === n ? "on" : ""}" style="background-image:url('${thumb(n)}')" onclick="setCover('${esc(n)}')" title="${esc(n)}"></div>`).join("") || `<span class="sum">None yet</span>`}</div>
-      <div class="label">Chapters <span style="text-transform:none;letter-spacing:0;color:var(--dim)">· click a chapter, then click photos to add them</span></div>
+      ${untagged === names().length ? `<div class="hintbox">Tip: tag ceremonies first (about 6-8 right-clicks). Claude then uses your names, so a Mandvo photo is never called Haldi.</div>` :
+        untagged ? `<div class="hintbox">${untagged} photos have no ceremony yet (see the "No ceremony" tab).</div>` : ""}
+
+      <div class="runbox">
+        <div class="label" style="margin-top:0">Story balance</div>
+        ${BAL.map(([k, l, opts]) => `<div class="bal"><span>${l}</span><div class="seg sm">${opts.map(([v, t]) => `<button class="${balance()[k] === v ? "on" : ""}" onclick='setBal("${k}",${JSON.stringify(v)})'>${t}</button>`).join("")}</div></div>`).join("")}
+        <div class="bal"><span>Magazine pages</span><div class="seg sm">${[20, 30, 40].map(n => `<button class="${S.pages === n ? "on" : ""}" onclick="S.pages=${n};renderSide()">${n}</button>`).join("")}</div></div>
+        <div class="row" style="margin-top:14px"><button class="btn gold" style="flex:1" onclick="runCull()">${culled && s.mode === "claude" ? "Cull again with Claude…" : "Cull with Claude…"}</button></div>
+        <div class="note">${s.mode === "claude" ? `Last cull: ${s.economy ? "Economy" : "Fast"}, $${(s.usd || 0).toFixed(2)}${s.eye_check && s.eye_check !== "done" ? ` · eye check ${esc(String(s.eye_check).split(" (")[0])}` : ""}.` :
+          s.mode === "demo" ? "Demo pick (no Claude key)." : "Or pick photos yourself: click a photo to add it to the magazine. No cost."}</div>
+      </div>
+
+      <div class="label">Cover candidates <span class="lh">· right-click a photo to add</span></div>
+      <div class="covers">${(s.cover_candidates || []).map(n => `<div class="c ${S.proj.issue.cover?.image === n ? "on" : ""}" style="background-image:url('${thumb(n)}')" onclick="setCover('${esc(n)}')" title="${esc(n)}"></div>`).join("") || `<span class="sum">None yet</span>`}</div>
+      <div class="label">Chapters <span class="lh">· drag to reorder · double-click: opener</span></div>
       <div id="chaps">${chapters().map((c, i) => chap(c, i)).join("")}</div>
       <button class="btn" onclick="addChapter()">+ Add chapter</button>
-      <div style="margin-top:22px"><button class="btn gold" style="width:100%" onclick="go('pages')">See the pages →</button></div>` : ""}`;
+      <div style="margin-top:22px"><button class="btn gold" style="width:100%" onclick="go('pages')" ${p.size ? "" : "disabled"}>See the pages →</button></div>`;
   wireSide();
 }
+function addCer() { const v = $("#newCer").value.trim(); if (!v || cers().includes(v)) return; cers().push(v); saveCer(); renderSide(); renderCerbar(); }
+function renameCer(i, v) {
+  v = v.trim(); const old = cers()[i]; if (!v || v === old || cers().includes(v)) return renderSide();
+  cers()[i] = v;
+  for (const o of [S.proj.markers || {}, S.proj.assign || {}]) for (const k in o) if (o[k] === old) o[k] = v;
+  chapters().forEach(c => { if (c.title === old) c.title = v; });
+  if (S.cer === old) S.cer = v;
+  saveCer(); save(); cerMap(); renderSide(); renderCerbar(); renderGrid();
+}
+function moveCer(i, d) { const L = cers(), j = i + d; if (j < 0) return; [L[i], L[j]] = [L[j], L[i]]; saveCer(); renderSide(); renderCerbar(); }
+function delCer(i) {
+  const c = cers()[i], used = Object.values(S._cer).filter(x => x === c).length;
+  if (used && !confirmDel(i)) return;
+  cers().splice(i, 1);
+  for (const o of [S.proj.markers || {}, S.proj.assign || {}]) for (const k in o) if (o[k] === c) { if (o === S.proj.markers) o[k] = null; else delete o[k]; }
+  if (S.cer === c) S.cer = null;
+  saveCer(); cerMap(); renderSide(); renderCerbar(); renderGrid();
+}
+function confirmDel(i) { const el = document.querySelectorAll(".cerlist .ci button[title=Remove]")[i]; if (el.dataset.sure) return true; el.dataset.sure = 1; el.textContent = "sure?"; setTimeout(() => { if (el) { el.textContent = "✕"; delete el.dataset.sure; } }, 2500); return false; }
+let cerT;
+function saveCer() { clearTimeout(cerT); cerT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { ceremonies: cers(), markers: S.proj.markers || {}, assign: S.proj.assign || {} }).catch(e => showError(e.message)), 250); }
 function chap(c, i) {
   return `<div class="chap ${i === S.active ? "active" : ""}" data-i="${i}" onclick="if(!event.target.closest('input,button,.t')){S.active=${i};renderSide()}">
-    <div class="hd"><input value="${esc(c.title)}" onchange="chapters()[${i}].title=this.value;save()"><small>${c.files.length}</small>
+    <div class="hd"><span class="dot" style="background:${cerColor(cers().includes(c.title) ? c.title : null)}"></span><input value="${esc(c.title)}" onchange="chapters()[${i}].title=this.value;save()"><small>${c.files.length}</small>
       <button class="x" title="Remove chapter" onclick="removeChapter(${i})">✕</button></div>
     <div class="strip" data-i="${i}">${c.files.map(n => `<div class="t ${c.opener === n ? "op" : ""}" draggable="true" data-n="${esc(n)}" data-i="${i}" title="Double-click: make opener" style="background-image:url('${thumb(n)}')"></div>`).join("")}</div></div>`;
 }
@@ -282,17 +434,6 @@ function wireSide() {
   });
 }
 function afterChange(ns) { save(); renderSide(); renderTabs(); (ns || []).forEach(refreshTile); }
-function togglePick(n) {
-  const c = chapterOf(n);
-  if (c) { c.files = c.files.filter(x => x !== n); if (c.opener === n) c.opener = c.files[0] || null; }
-  else {
-    if (!chapters().length) chapters().push({ title: "Chapter 1", opener: null, files: [] });
-    S.active = Math.min(S.active, chapters().length - 1);
-    const ch = chapters()[S.active], order = names();
-    ch.files.push(n); ch.files.sort((a, b) => order.indexOf(a) - order.indexOf(b)); if (!ch.opener) ch.opener = ch.files[0];
-  }
-  afterChange([n]);
-}
 function moveTo(n, to, before) {
   chapters().forEach(c => { c.files = c.files.filter(x => x !== n); if (c.opener === n) c.opener = c.files[0] || null; });
   const ch = chapters()[to]; const idx = before ? ch.files.indexOf(before) : -1;
@@ -317,23 +458,33 @@ function save(extra) {
   clearTimeout(saveT);
   saveT = setTimeout(() => api(`/api/projects/${S.slug}/update`, Object.assign({ issue: S.proj.issue }, extra || {})).catch(e => showError(e.message)), 250);
 }
+const usd = v => v < 0.995 ? "$" + v.toFixed(2) : "$" + v.toFixed(2);
 async function runCull() {
-  if (!S.settings?.has_api_key) return startCull();
-  let est; try { est = await api("/api/estimate/" + S.slug); } catch (e) { return showError(e.message); }
+  if (!S.settings?.has_api_key) return startCull(false);
+  let est; try { est = await api(`/api/estimate/${S.slug}?pages=${S.pages}`); } catch (e) { return showError(e.message); }
+  S._mode = S._mode || "fast";
+  const untagged = est.photos - est.tagged;
   $("#modalBody").innerHTML = `
     <h2>Cull with Claude</h2>
-    <p style="color:var(--soft)">Claude will look at <b style="color:var(--ink)">${est.sheets} contact sheets</b> (${est.photos} photos), then choose about
-      ${S.pages === 20 ? "24-34" : S.pages === 40 ? "50-70" : "36-52"} photos for a ${S.pages}-page issue and check closed eyes.</p>
-    <p style="color:var(--soft)">Estimate: about <b style="color:var(--ink)">${Math.round(est.tokens / 1000)}k tokens</b> and ${est.minutes} minutes.
-      ${est.done ? `<br><span style="color:var(--brass2)">${est.done} of ${est.batches} batches are already done and will not be paid for again.</span>` : ""}</p>
-    <p style="color:var(--dim);font-size:12.5px">Every answer is saved as it arrives. If anything stops, press Cull again and it continues where it left off.</p>
-    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn gold" onclick="closeModal();startCull()">Start</button></div>`;
+    <p style="color:var(--soft);margin-top:-6px">${est.photos} photos · ${est.sheets} contact sheets · ${S.pages}-page magazine · ${esc(est.model)}</p>
+    ${untagged ? `<div class="hintbox">${est.tagged ? untagged + " photos have no ceremony yet." : "No ceremonies are tagged yet."} Claude will guess those from your ceremony list. Tagging first gives better chapters.</div>` : ""}
+    <div class="modes">
+      <div class="mode ${S._mode === "fast" ? "on" : ""}" onclick="S._mode='fast';runCull()">
+        <div class="t">Fast</div><div class="p">${usd(est.usd_fast)}</div>
+        <div class="d">About ${est.minutes_fast} minutes. Results while you wait.</div></div>
+      <div class="mode ${S._mode === "economy" ? "on" : ""}" onclick="S._mode='economy';runCull()">
+        <div class="t">Economy</div><div class="p">${usd(est.usd_economy)}</div>
+        <div class="d">Half price. Anthropic's queue: usually minutes, sometimes a few hours. You can close the app; it continues when you reopen this project.</div></div>
+    </div>
+    <p style="color:var(--dim);font-size:12.5px">Estimates. You see the real cost when it finishes.${est.done ? ` ${est.done} of ${est.batches} screening batches are already done and are not paid again.` : ""}${est.spent ? ` Spent on this magazine so far: $${est.spent.toFixed(2)}.` : ""}</p>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancel</button><button class="btn gold" onclick="closeModal();startCull(S._mode==='economy')">Start ${S._mode === "economy" ? "Economy" : "Fast"} cull</button></div>`;
   $("#modal").classList.remove("hidden");
 }
-async function startCull() {
+async function startCull(economy) {
   try {
-    const r = await runJob(S.settings?.has_api_key ? "Claude is culling" : "Demo cull", () => api(`/api/projects/${S.slug}/cull`, { pages: S.pages }));
-    toast(`${r.highlights} magazine picks from ${r.album} album selects`);
+    const r = await runJob(S.settings?.has_api_key ? (economy ? "Claude is culling (Economy)" : "Claude is culling") : "Demo cull",
+      () => api(`/api/projects/${S.slug}/cull`, { pages: S.pages, economy, balance: balance() }));
+    toast(`${r.highlights} magazine photos from ${r.album} album selects${r.mode === "claude" ? ` · cost $${(r.usd || 0).toFixed(2)}` : ""}`);
     S.filter = "picks"; S._filterSet = true; await openProject(S.slug);
   } catch (e) { showError(e.message); }
 }
@@ -352,14 +503,14 @@ function showLight() {
   $("#lbImg").src = proxy(n);
   const inP = picked().has(n);
   $("#lbCap").innerHTML = `<b>${esc(n)}</b> · ${S.light.i + 1} of ${S.light.list.length}${t.scene ? " · " + esc(t.scene.replace("_", " ")) : ""}${t.role ? " · " + esc(t.role) : ""}${t.note ? " · " + esc(t.note) : ""}
-    ${S.proj.status === "culled" ? ` &nbsp; <button class="btn ${inP ? "" : "gold"}" onclick="togglePick('${esc(n)}');showLight()">${inP ? "Remove from magazine" : "Add to magazine"}</button> <kbd>P</kbd>` : ""}`;
+     &nbsp; <span style="color:var(--brass2)">${esc(S._cer?.[n] || "")}</span> &nbsp; <button class="btn ${inP ? "" : "gold"}" onclick="togglePick('${esc(n)}');showLight()">${inP ? "Remove from magazine" : "Add to magazine"}</button> <kbd>P</kbd>`;
 }
 function lightStep(d) { const L = S.light; L.i = (L.i + d + L.list.length) % L.list.length; showLight(); }
 function closeLight() { $("#lightbox").classList.add("hidden"); S.light = null; }
 document.addEventListener("keydown", e => {
   if (!S.light || $("#lightbox").classList.contains("hidden")) return;
   if (e.key === "ArrowRight") lightStep(1); else if (e.key === "ArrowLeft") lightStep(-1); else if (e.key === "Escape") closeLight();
-  else if ((e.key === "p" || e.key === "P") && S.proj.status === "culled" && S.view === "cull") { togglePick(S.light.list[S.light.i]); showLight(); }
+  else if ((e.key === "p" || e.key === "P") && S.view === "cull") { togglePick(S.light.list[S.light.i]); showLight(); }
 });
 
 // ------------------------------------------------------------------ pages
