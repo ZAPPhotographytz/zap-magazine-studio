@@ -702,6 +702,36 @@ def safe(s):
     import re
     return re.sub(r"_+", "_", "".join(ch if ch.isalnum() else "_" for ch in s.replace("&", " and "))).strip("_")
 
+def jpegs_to_pdf(files, out, wpt, hpt, title="", author=""):
+    """Writes a PDF with one page per JPEG, embedding the JPEG data unchanged (no re-compression)."""
+    def pdfstr(t):
+        return "(" + "".join("\\" + ch if ch in "()\\" else ch for ch in t.encode("latin-1", "replace").decode("latin-1")) + ")"
+    objs = []
+    def add(b): objs.append(b); return len(objs)
+    page_ids, kids_pos = [], add(b"")      # placeholder for Pages
+    for fp in files:
+        data = open(fp, "rb").read()
+        with Image.open(fp) as im: iw, ih = im.size; mode = im.mode
+        cs = "/DeviceGray" if mode == "L" else ("/DeviceCMYK" if mode == "CMYK" else "/DeviceRGB")
+        img = add(b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n"
+                  % (iw, ih, cs.encode(), len(data)) + data + b"\nendstream")
+        content = b"q %.2f 0 0 %.2f 0 0 cm /Im0 Do Q" % (wpt, hpt)
+        cid = add(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+        page_ids.append(add(b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /XObject << /Im0 %d 0 R >> >> /Contents %d 0 R >>"
+                            % (kids_pos, wpt, hpt, img, cid)))
+    objs[kids_pos - 1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % i for i in page_ids), len(page_ids))
+    cat = add(b"<< /Type /Catalog /Pages %d 0 R >>" % kids_pos)
+    info = add(("<< /Title %s /Author %s /Producer (ZAP Magazine Studio) >>" % (pdfstr(title), pdfstr(author))).encode("latin-1"))
+    with open(out, "wb") as f:
+        f.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        offs = []
+        for i, b in enumerate(objs, 1):
+            offs.append(f.tell()); f.write(b"%d 0 obj\n" % i + b + b"\nendobj\n")
+        x = f.tell()
+        f.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1))
+        for o in offs: f.write(b"%010d 00000 n \n" % o)
+        f.write(b"trailer\n<< /Size %d /Root %d 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, cat, info, x))
+
 def build(args):
     issue = json.load(open(args.issue))
     base = os.path.dirname(os.path.abspath(args.issue))
@@ -725,11 +755,9 @@ def build(args):
             print("    cover fill trims the photo: top %.1f%%, bottom %.1f%%, left %.1f%%, right %.1f%%" % (t["top"], t["bottom"], t["left"], t["right"]))
     name = safe(iss["couple"]) + "_" + safe(iss.get("issue_label", "Wedding_Issue"))
     # print PDF: lossless embedding of the 300 ppi pages
-    import img2pdf
     pdf = os.path.join(out, name + "_Print_300ppi.pdf")
-    lay = img2pdf.get_layout_fun((img2pdf.in_to_pt(8), img2pdf.in_to_pt(10)))
-    open(pdf, "wb").write(img2pdf.convert(files, layout_fun=lay, title="%s · %s" % (iss["couple"], iss.get("issue_label", "The Wedding Issue")),
-                                         author=iss.get("photographer", "ZAP Photography")))
+    jpegs_to_pdf(files, pdf, 8 * 72, 10 * 72, title="%s · %s" % (iss["couple"], iss.get("issue_label", "The Wedding Issue")),
+                 author=iss.get("photographer", "ZAP Photography"))
     # flipbook
     fb = os.path.join(out, "flipbook"); os.makedirs(os.path.join(fb, "pages"), exist_ok=True)
     for i, fp in enumerate(files, 1):

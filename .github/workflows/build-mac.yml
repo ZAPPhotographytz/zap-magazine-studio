@@ -24,7 +24,7 @@ jobs:
             --paths engine --paths engine/magazine --paths engine/select_photos/scripts \
             --hidden-import wedding_magazine --hidden-import make_contact_sheets --hidden-import photo_quality_scan \
             --hidden-import make_swap_candidates --hidden-import materialize_selection \
-            --hidden-import img2pdf --hidden-import cv2 --hidden-import onnxruntime --hidden-import pillow_heif \
+            --hidden-import cv2 --hidden-import onnxruntime --hidden-import pillow_heif \
             --collect-submodules keyring --collect-binaries onnxruntime \
             --exclude-module pkg_resources --exclude-module setuptools --exclude-module tkinter \
             --exclude-module scipy --exclude-module matplotlib --exclude-module torch --exclude-module pandas \
