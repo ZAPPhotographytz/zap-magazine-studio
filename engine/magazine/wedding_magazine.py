@@ -533,12 +533,18 @@ def t_opening(issue, style, num):
     footer(c, issue, num)
     return c
 
+def to_roman(n: int) -> str:
+    out = ""
+    for v, r in ((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
+        while n >= v: out += r; n -= v
+    return out
+
 def t_divider(issue, style, ch, idx, img, num):
     dark = DARK.get(style, False)
     st = STYLES[style]
     c = Canvas(style, bg=st["alt"])
     ink = st["ink"]; soft = st["soft"]
-    roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"][idx]
+    roman = to_roman(idx + 1)
     if img["portrait"]:
         c.photo(img, [960, 0, W - 960, H], "r", "c")
         x, w = M, 960 - M - 100
