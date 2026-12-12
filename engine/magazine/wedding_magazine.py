@@ -515,7 +515,10 @@ def t_opening(issue, style, num):
     label(c, op.get("label", "The Story"), M, 300, 1200)
     y = c.text(op["title"], "head", hs(c, 140), M, 380, W - 2 * M, st["ink"], lead=1.08, g=4, name="Headline")
     c.rule(M, y + 70, 140, 4, st["accent"], "Title rule")
-    y0 = y + 200
+    y += 140
+    if op.get("standfirst"):
+        y = c.text(op["standfirst"], "headI", hs(c, 64), M, y + 30, W - 2 * M - 200, st["ink"], lead=1.3, g=4, name="Standfirst") + 40
+    y0 = y + 90
     # left column: the facts
     yy = label(c, "The couple", M, y0, 520)
     yy = c.text(issue["couple"], "headI", hs(c, 60), M, yy + 20, 520, st["ink"], lead=1.15, g=9, name="Couple")
@@ -525,11 +528,13 @@ def t_opening(issue, style, num):
             yy = c.text(val, "body", 38, M, yy + 18, 520, st["ink"], lead=1.35, g=9, name=lab)
     yy = label(c, "Photography", M, yy + 70, 520)
     c.text(issue.get("photographer", "ZAP Photography"), "body", 38, M, yy + 18, 520, st["ink"], g=9, name="Photographer")
-    # right column: the story
-    yb = y0
-    for i, p in enumerate(op["body"]):
-        yb = c.text(p, "body", 54, 840, yb, W - M - 840, st["ink"], lead=1.55, g=6 + min(i, 2), name="Story %d" % (i + 1)) + 60
-    if yb > H - 260: print("  ! opening text runs long (%d px); shorten it" % yb, file=sys.stderr)
+    # right column: the story, sized to fit the page
+    paras = [p for p in op["body"] if p]; x = 840; w = W - M - 840; limit = H - 280
+    for size in (54, 50, 46, 43, 40, 38):
+        h = sum(_measure(c, p, "body", size, w, 1.55) + int(size * 1.1) for p in paras)
+        if y0 + h <= limit: break
+    rest = _columns(c, paras, [(x, w)], y0, limit, size=size, lead=1.55)
+    if rest: print("  ! opening text runs long; %d paragraph(s) left out" % len(rest), file=sys.stderr)
     footer(c, issue, num)
     return c
 
@@ -646,6 +651,114 @@ def t_grid(issue, style, it, num):
     footer(c, issue, num)
     return c
 
+# ----------------------------------------------------------------------------- reading pages (feature story)
+def _measure(c, s, key, size, w, lead):
+    f = font(c.st[key], size)
+    return len(wrap(s, f, size, 0, w)) * int(size * lead)
+
+def _columns(c, paras, cols, y0, y1, size=46, lead=1.62, key="body", color=None, name="Story"):
+    """Places whole paragraphs into columns (left to right), balancing their heights. Returns paragraphs that did not fit."""
+    rest = list(paras); gap = int(size * 0.9)
+    hs_ = [_measure(c, p, key, size, cols[0][1], lead) + gap for p in rest]
+    target = sum(hs_) / max(1, len(cols))
+    for ci, (x, w) in enumerate(cols):
+        y = y0; block = []
+        while rest:
+            h = _measure(c, rest[0], key, size, w, lead)
+            if block and y + h > y1: break
+            if not block and y + h > y1 and ci < len(cols) - 1: break
+            if block and ci < len(cols) - 1 and (y - y0) + h / 2 > target: break   # balance the columns
+            block.append(rest.pop(0)); y += h + gap
+        if block:
+            c.text("\n\n".join(block), key, size, x, y0, w, color or c.st["ink"], lead=lead, g=6, name=f"{name} column {ci + 1}")
+    return rest
+
+def t_feature(issue, style, f, num):
+    """A story page: photo on one side, a column of narrative text on the other."""
+    st = STYLES[style]
+    c = Canvas(style)
+    img = f["img"]; paras = [p for p in f.get("body", []) if p]
+    side = f.get("side", "l")
+    if img is None:   # text only
+        y = label(c, f.get("label", ""), M, 300, W - 2 * M, st["soft"])
+        if f.get("title"): y = c.text(f["title"], "head", hs(c, 110), M, y + 50, W - 2 * M, st["ink"], lead=1.1, g=4, name="Feature title")
+        c.rule(M, y + 60, 140, 4, st["accent"], "Feature rule")
+        cw = (W - 2 * M - 110) // 2
+        _columns(c, paras, [(M, cw), (M + cw + 110, cw)], y + 170, H - 260, size=46, lead=1.62)
+        footer(c, issue, num); return c
+    if img["portrait"]:
+        box = [0, 0, 1180, H] if side == "l" else [W - 1180, 0, 1180, H]
+        r = c.photo(img, box, side, "c")
+        x = (r[0] + r[2] + 110) if side == "l" else 120
+        w = (W - 120 - x) if side == "l" else (r[0] - 110 - 120)
+        y = label(c, f.get("label", ""), x, 300, w, st["soft"])
+        if f.get("title"):
+            y = c.text(f["title"], "head", hs(c, 84), x, y + 50, w, st["ink"], lead=1.12, g=4, name="Feature title")
+            c.rule(x, y + 50, 110, 4, st["accent"], "Feature rule"); y += 110
+        else:
+            y += 70
+        rest = _columns(c, paras, [(x, w)], y, H - 300, size=44, lead=1.62)
+        if rest: print("  ! feature text runs long; %d paragraph(s) left out" % len(rest), file=sys.stderr)
+        c.text("%02d" % num, "head", 44, x, H - 160, w, st["soft"], g=10, name="Page number")
+    else:
+        r = c.photo(img, [0, 0, W, 1450], "c", "t")
+        y = r[1] + r[3] + 110
+        y = label(c, f.get("label", ""), M, y, W - 2 * M, st["soft"])
+        if f.get("title"):
+            y = c.text(f["title"], "head", hs(c, 84), M, y + 40, W - 2 * M, st["ink"], lead=1.12, g=4, name="Feature title") + 20
+        cw = (W - 2 * M - 110) // 2
+        rest = _columns(c, paras, [(M, cw), (M + cw + 110, cw)], y + 60, H - 260, size=42, lead=1.6)
+        if rest: print("  ! feature text runs long; %d paragraph(s) left out" % len(rest), file=sys.stderr)
+        footer(c, issue, num)
+    return c
+
+def t_quote(issue, style, q, num):
+    """A pull quote in the couple's own words, large, with an optional photo."""
+    st = STYLES[style]
+    c = Canvas(style, bg=st["alt"])
+    img = q.get("img")
+    text = "\u201c" + q["text"].strip().strip('"\u201c\u201d') + "\u201d"
+    size = hs(c, 104) if len(text) < 140 else hs(c, 86)
+    hq = _measure(c, text, "headI", size, W - 2 * M - 240, 1.3)
+    if img:
+        y = 330
+        y = c.text(text, "headI", size, M + 120, y, W - 2 * M - 240, st["ink"], lead=1.3, align="c", g=4, name="Pull quote")
+        if q.get("who"): y = label(c, q["who"], M, y + 60, W - 2 * M, st["accent"], "c")
+        top = y + 120
+        if H - 200 - top > 700: c.photo(img, [M, top, W - 2 * M, H - 200 - top], "c", "c")
+    else:
+        y = (H - hq) // 2 - 80
+        c.rule(W // 2 - 60, y - 120, 120, 4, st["accent"], "Quote rule")
+        y = c.text(text, "headI", size, M + 120, y, W - 2 * M - 240, st["ink"], lead=1.3, align="c", g=4, name="Pull quote")
+        if q.get("who"): label(c, q["who"], M, y + 70, W - 2 * M, st["accent"], "c")
+    c.text("%02d" % num, "head", 44, W // 2 - 150, H - 160, 300, st["soft"], align="c", g=10, name="Page number")
+    return c
+
+def t_qa(issue, style, qa, num):
+    """'In their words': the couple's answers, as a short Q and A."""
+    st = STYLES[style]
+    c = Canvas(style)
+    y = label(c, qa.get("label", "In their words"), M, 300, W - 2 * M, st["soft"])
+    y = c.text(qa.get("title") or "In Their Words", "head", hs(c, 120), M, y + 50, W - 2 * M, st["ink"], lead=1.08, g=4, name="Headline")
+    c.rule(M, y + 60, 140, 4, st["accent"], "Title rule")
+    pairs = qa.get("pairs", [])
+    y0 = y + 170
+    few = len(pairs) <= 3 and sum(len(a) for _, a in pairs) < 700
+    if few:   # a short page: one generous column
+        cols = [(M, W - 2 * M - 300)]; asz, qsz = 54, 34
+    else:
+        cw = (W - 2 * M - 120) // 2; cols = [(M, cw), (M + cw + 120, cw)]; asz, qsz = 42, 30
+    ci = 0; yy = y0
+    for i, (q_, a) in enumerate(pairs):
+        x, w = cols[ci]
+        need = _measure(c, q_.upper(), "label", qsz, w, 1.5) + _measure(c, a, "body", asz, w, 1.6) + 140
+        if yy + need > H - 260 and ci < len(cols) - 1: ci += 1; yy = y0; x, w = cols[ci]
+        elif yy + need > H - 260: print("  ! In their words runs long; answers left out", file=sys.stderr); break
+        yy = c.text(q_.upper(), "label", qsz, x, yy, w, st["accent"], lead=1.5, tr=st["label_tr"], g=5, name=f"Question {i + 1}")
+        yy = c.text(a, "body" if not few else "headI", asz if not few else hs(c, 62), x, yy + 30, w, st["ink"], lead=1.5, g=6, name=f"Answer {i + 1}") + 110
+    footer(c, issue, num)
+    return c
+
 def t_closing(issue, style, num):
     st = STYLES[style]; cl = issue["closing"]
     c = Canvas(style, bg=st["closing_bg"])
@@ -671,7 +784,10 @@ def resolve(issue, base):
         return info(q)
     issue = copy.deepcopy(issue)
     issue["_cover"] = r(issue["cover"]["image"])
+    if issue.get("note", {}).get("body"): issue["note"]["img"] = r(issue["note"]["image"]) if issue["note"].get("image") else None
     for ch in issue["chapters"]:
+        ch["_features"] = [dict(f, img=r(f["image"]), label=f.get("label") or ch["title"]) for f in ch.get("features", []) if f.get("image") and f.get("body")]
+        ch["_quotes"] = [dict(q, img=r(q["image"]) if q.get("image") else None) for q in ch.get("quotes", []) if q.get("text")]
         ch["_opener"] = r(ch["opener"])
         for it in ch["items"]:
             files = it.get("images") or [it["image"]]
@@ -680,21 +796,40 @@ def resolve(issue, base):
     return issue
 
 def plan_pages(issue):
-    """Returns list of (kind, payload). Layout varies automatically for rhythm."""
+    """Returns list of (kind, payload). Layout varies automatically for rhythm. Story pages (feature, quote)
+    are spread through each chapter; 'In their words' follows the opening; the photographer's note precedes the closing."""
     pages = [("cover", None), ("opening", None)]
-    side = "l"
+    if issue.get("qa", {}).get("pairs"): pages.append(("qa", issue["qa"]))
+    side = "l"; fside = "r"
     for ci, ch in enumerate(issue["chapters"]):
         pages.append(("divider", (ci, ch)))
+        seq = []
         for k, it in enumerate(ch["items"]):
             n = len(it["imgs"])
-            if n >= 3: pages.append(("grid", it))
-            elif n == 2: pages.append(("duo", it))
-            elif not it["imgs"][0]["portrait"]: pages.append(("land", it))
+            if n >= 3: seq.append(("grid", it))
+            elif n == 2: seq.append(("duo", it))
+            elif not it["imgs"][0]["portrait"]: seq.append(("land", it))
             else:
                 lay = it.get("layout")
-                if lay == "hero" or (lay is None and k % 3 == 0): pages.append(("hero", it))
+                if lay == "hero" or (lay is None and k % 3 == 0): seq.append(("hero", it))
                 else:
-                    pages.append(("side", (it, side))); side = "r" if side == "l" else "l"
+                    seq.append(("side", (it, side))); side = "r" if side == "l" else "l"
+        extra = []
+        for f in ch.get("_features", []):
+            f = dict(f, side=fside); fside = "l" if fside == "r" else "r"; extra.append(("feature", f))
+        qs = [("quote", q) for q in ch.get("_quotes", [])]
+        # interleave: feature, quote, feature, quote...
+        mix = []
+        while extra or qs:
+            if extra: mix.append(extra.pop(0))
+            if qs: mix.append(qs.pop(0))
+        if mix:
+            step_ = (len(seq) + 1) / (len(mix) + 1)
+            for j, pg in enumerate(mix):
+                pos = min(len(seq), int(round(step_ * (j + 1))) + j)
+                seq.insert(pos, pg)
+        pages += seq
+    if issue.get("note", {}).get("body"): pages.append(("feature", dict(issue["note"], side="l")))
     pages.append(("closing", None))
     return pages
 
@@ -707,6 +842,9 @@ def render_page(issue, style, kind, payload, num):
     if kind == "land": return t_land(issue, style, payload, num)
     if kind == "duo": return t_duo(issue, style, payload, num)
     if kind == "grid": return t_grid(issue, style, payload, num)
+    if kind == "feature": return t_feature(issue, style, payload, num)
+    if kind == "quote": return t_quote(issue, style, payload, num)
+    if kind == "qa": return t_qa(issue, style, payload, num)
     if kind == "closing": return t_closing(issue, style, num)
     raise ValueError(kind)
 

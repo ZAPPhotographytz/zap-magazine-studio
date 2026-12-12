@@ -256,3 +256,11 @@ input[type=range].wide { padding: 0; accent-color: var(--brass); background: non
 .exr b { font-family: Fraunces; font-weight: 500; font-size: 17px; min-width: 170px; }
 .exr span { color: var(--soft); font-size: 12.5px; flex: 1; }
 .exres a { color: var(--brass2); }
+.editor .top .tabs { margin-right: 10px; }
+.blk.qa .q { font-family: Fraunces; font-size: 18px; margin-bottom: 8px; }
+.qarow { display: grid; grid-template-columns: 1fr 2fr auto; gap: 8px; align-items: start; margin-bottom: 8px; }
+.qarow .x, .feat .x { background: none; border: 0; color: var(--dim); padding: 8px; }
+.feat { display: flex; gap: 12px; align-items: flex-start; margin: 12px 0; }
+.feat img { width: 90px; height: 112px; object-fit: cover; border-radius: 6px; background: var(--panel2); }
+.btn.sm { padding: 6px 12px; font-size: 12px; margin: 6px 6px 6px 0; }
+.qarow.qt { grid-template-columns: 3fr 1fr auto; }

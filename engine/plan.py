@@ -1,7 +1,7 @@
 """Turns the chosen photos into a magazine plan (issue.json for the renderer) and renders previews/exports."""
 from __future__ import annotations
 
-import json, os, shutil, time, argparse
+import json, os, shutil, time, argparse, re as re_
 from pathlib import Path
 from PIL import Image
 
@@ -42,6 +42,11 @@ def group_items(files: list[str], tags: dict, photos: dict, budget: int, manual:
             i = best[1]; items[i] = {"images": items[i]["images"] + items[i + 1]["images"]}; del items[i + 1]
     return items
 
+def tidy(s) -> str:
+    """'Upanga Ismaili Jamaat Khana, ' -> 'Upanga Ismaili Jamaat Khana' (no stray commas or spaces)."""
+    s = re_.sub(r"\s*,\s*(,\s*)+", ", ", str(s or "")).strip()
+    return s.strip(",; ").strip()
+
 def build_issue(slug: str, use: str = "proxy") -> dict:
     """use = proxy (fast preview) or original (print quality)."""
     root = core.pdir(slug); pj = core.load_project(slug); photos = core.photos_of(slug)
@@ -51,14 +56,43 @@ def build_issue(slug: str, use: str = "proxy") -> dict:
         return str(root / "03_analysis" / "proxies" / photos[nm]["proxy"])
     chapters = [c for c in iss.get("chapters", []) if c.get("files")]
     pages = int(iss.get("pages", 30))
-    budget = page_budget(pages, len(chapters))
-    total = sum(len([f for f in c["files"] if f != c.get("opener")]) for c in chapters) or 1
     sch = story.get("chapters") or {}
     if isinstance(sch, list): sch = {}   # older format
+    # story pages (features, quotes, In their words, the photographer's note) take pages too
+    feats_of = {}
+    for ch in chapters:
+        st = sch.get(ch.get("title")) or {}
+        used = {ch.get("opener")}; fl = []
+        for f in st.get("features") or []:
+            nm = f.get("photo") if f.get("photo") in ch["files"] and f.get("photo") not in used else None
+            if nm is None:   # pick an unused portrait frame of this chapter
+                nm = next((x for x in ch["files"] if x not in used and photos.get(x, {}).get("orient") == "portrait"), None) or \
+                     next((x for x in ch["files"] if x not in used), None)
+            if nm and f.get("body"): used.add(nm); fl.append({"photo": nm, "body": f["body"]})
+        feats_of[ch.get("title")] = fl
+    # story pages are capped to the magazine size: about 30% of the pages at most, biggest chapters first
+    cap = max(2, int(pages * 0.3) - max(0, len(chapters) - 8)) - (1 if story.get("qa") else 0) - (1 if (story.get("note") or {}).get("body") else 0)
+    quotes_of = {c.get("title"): list((sch.get(c.get("title")) or {}).get("quotes") or []) for c in chapters}
+    order_ = sorted(chapters, key=lambda c: -len(c["files"]))
+    kept_f = {c.get("title"): [] for c in chapters}; kept_q = {c.get("title"): [] for c in chapters}; n = 0
+    for rnd in range(3):
+        for c in order_:
+            t = c.get("title")
+            if n < cap and len(feats_of[t]) > rnd: kept_f[t].append(feats_of[t][rnd]); n += 1
+    for rnd in range(2):
+        for c in order_:
+            t = c.get("title")
+            if n < cap and len(quotes_of[t]) > rnd: kept_q[t].append(quotes_of[t][rnd]); n += 1
+    feats_of = kept_f
+    n_story = n
+    n_story += (1 if story.get("qa") else 0) + (1 if (story.get("note") or {}).get("body") else 0)
+    budget = max(1, page_budget(pages, len(chapters)) - n_story)
+    feat_photos = {f["photo"] for v in feats_of.values() for f in v}
+    total = sum(len([f for f in c["files"] if f != c.get("opener") and f not in feat_photos]) for c in chapters) or 1
     out_ch = []
     for ci, ch in enumerate(chapters):
         opener = ch.get("opener") if ch.get("opener") in ch["files"] else ch["files"][0]
-        rest = [f for f in ch["files"] if f != opener]
+        rest = [f for f in ch["files"] if f != opener and f not in feat_photos]
         share = max(1, round(budget * len(rest) / total)) if rest else 0
         items = ch.get("items") or group_items(rest, tags, photos, share)
         st = sch.get(ch.get("title")) or {}
@@ -71,24 +105,34 @@ def build_issue(slug: str, use: str = "proxy") -> dict:
             else: d = {"images": [path(x) for x in ims], "caption": cap}
             if it.get("layout"): d["layout"] = it["layout"]
             out_items.append(d)
-        out_ch.append({"title": ch.get("title") or "Chapter %d" % (ci + 1), "intro": st.get("intro", ""), "opener": path(opener), "items": out_items})
+        out_ch.append({"title": ch.get("title") or "Chapter %d" % (ci + 1), "intro": st.get("intro", ""), "opener": path(opener), "items": out_items,
+                       "features": [{"image": path(f["photo"]), "body": f["body"]} for f in feats_of.get(ch.get("title"), [])],
+                       "quotes": [{"text": q["text"], "who": q.get("who", "")} for q in kept_q.get(ch.get("title"), []) if q.get("text")]})
     cov = dict(iss.get("cover") or {})
     cimg = cov.get("image") or (pj.get("selection", {}).get("cover_candidates") or [None])[0] or (chapters[0]["files"][0] if chapters else None)
     cov["image"] = path(cimg) if cimg and cimg in photos else None
     cov.setdefault("masthead", facts.get("masthead") or "ZAP")
-    couple = facts.get("couple") or pj["name"]
-    credits = [["Photography", facts.get("photographer") or "ZAP Photography"], ["The Couple", couple]]
-    if facts.get("bride_family"): credits.append(["The bride's family", facts["bride_family"]])
-    if facts.get("groom_family"): credits.append(["The groom's family", facts["groom_family"]])
-    if facts.get("venue"): credits.append(["Venue", facts["venue"]])
+    couple = tidy(facts.get("couple")) or pj["name"]
+    credits = [["Photography", tidy(facts.get("photographer")) or "ZAP Photography"], ["The Couple", couple]]
+    if tidy(facts.get("bride_family")): credits.append(["The bride's family", tidy(facts["bride_family"])])
+    if tidy(facts.get("groom_family")): credits.append(["The groom's family", tidy(facts["groom_family"])])
+    if tidy(facts.get("venue")): credits.append(["Venue", tidy(facts["venue"])])
+    nt = story.get("note") or {}
+    note = None
+    if nt.get("body"):
+        allp = [f for c in chapters for f in c["files"]]
+        nimg = next((x for x in reversed(allp) if x not in feat_photos and photos.get(x, {}).get("orient") == "portrait"), None)
+        note = {"label": "ZAP Photography", "title": nt.get("title") or "From behind the camera", "body": nt["body"], "image": path(nimg) if nimg else None}
     op = story.get("opening") or {}
     cl = story.get("closing") or {}
     issue = {
-        "couple": couple, "date": facts.get("date", ""), "venue": ", ".join(x for x in [facts.get("venue"), facts.get("city")] if x),
+        "couple": couple, "date": tidy(facts.get("date")), "venue": ", ".join(x for x in [tidy(facts.get("venue")), tidy(facts.get("city"))] if x),
         "photographer": facts.get("photographer") or "ZAP Photography",
         "masthead": facts.get("masthead") or "ZAP", "issue_label": facts.get("issue_label") or "The Wedding Issue",
         "style": iss.get("style", "luxe"), "cover": cov,
-        "opening": {"label": op.get("label", "The Story"), "title": op.get("title") or "Your story goes here",
+        "qa": {"pairs": [[x["q"], x["a"]] for x in (story.get("qa") or []) if x.get("a")]},
+        "note": note or {},
+        "opening": {"label": op.get("label", "The Story"), "title": op.get("title") or "Your story goes here", "standfirst": op.get("standfirst", ""),
                     "body": op.get("body") or ["The story of the day is written in the Story step. This page shows where it will sit."]},
         "chapters": out_ch,
         "closing": {"label": cl.get("label", "With love"), "title": cl.get("title") or "Thank you",
@@ -162,7 +206,7 @@ def style_previews(job, slug: str) -> dict:
     return res
 
 # ----------------------------------------------------------------------------- export
-def export(job, slug: str, pdf: bool = True, flipbook: bool = True, psd: bool = False) -> dict:
+def export(job, slug: str, pdf: bool = True, flipbook: bool = True, psd: bool = False, jpg_ig: bool = False, jpg_full: bool = False) -> dict:
     """Builds the issue from the full-resolution originals into ~/ZAP Magazine Studio/Exports/<project>/."""
     pj = core.load_project(slug)
     issue = build_issue(slug, "original")
@@ -215,9 +259,24 @@ def export(job, slug: str, pdf: bool = True, flipbook: bool = True, psd: bool = 
         js = open(os.path.join(wm.ASSETS, "build_psd_template.jsx")).read().replace("/*__SPEC__*/", json.dumps(spec, ensure_ascii=True))
         jf = pd / f"Build_{name}_PSDs.jsx"; jf.write_text(js)
         res["psd_script"] = str(jf)
+    if jpg_ig:
+        core.step(job, 0.96, "Single pages for Instagram")
+        ig = dest / "Instagram_1080x1350"
+        for i, fp in enumerate(files, 1):
+            post = (i - 1) // 20
+            a, b = post * 20 + 1, min(len(files), post * 20 + 20)
+            d = ig / (f"Post_{post + 1}_pages_{a:02d}-{b:02d}" if len(files) > 20 else f"Post_pages_01-{len(files):02d}")
+            d.mkdir(parents=True, exist_ok=True)
+            Image.open(fp).resize((1080, 1350), Image.LANCZOS).save(d / f"{name}_{i:02d}.jpg", quality=95, subsampling=0)
+        res["instagram"] = str(ig); res["instagram_posts"] = (len(files) + 19) // 20
+    if jpg_full:
+        core.step(job, 0.97, "Single pages at full size")
+        fd = dest / "Pages_JPEG_2400x3000"; fd.mkdir(exist_ok=True)
+        for i, fp in enumerate(files, 1): shutil.copy2(fp, fd / f"{name}_{i:02d}.jpg")
+        res["jpeg_full"] = str(fd)
     contact = dest / (name + "_pages.jpg")
     wm.contact(files, str(contact), f"{issue['couple']} · {len(files)} pages")
-    import shutil; shutil.rmtree(tmp, ignore_errors=True)
+    shutil.rmtree(tmp, ignore_errors=True)
     res["contact"] = str(contact)
     core.update_project(slug, lambda pj: pj.setdefault("exports", []).append(dict(res, at=time.time())))
     core.log(f"export {slug}: {res}")

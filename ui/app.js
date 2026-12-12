@@ -50,7 +50,7 @@ document.querySelectorAll("#steps button").forEach(b => b.onclick = () => go(b.d
 async function openProject(slug) {
   const j = await api("/api/projects/" + slug);
   S.slug = slug; S.proj = j.project; S.photos = j.photos; S.active = 0; S.spent = j.spent || 0;
-  S.pages = S.proj.issue?.pages || 30; S.cer = null; S.sel = new Set();
+  S.pages = S.proj.issue?.pages || 30; S.cer = null; S.sel = new Set(); S._q = null; S._stab = null; S._reply = "";
   _names = null; S._filterSet = false;
   if (S.proj.status === "importing" || j.needs_prepare) {
     try { await runJob(S.proj.status === "importing" ? "Preparing photos" : "Updating this project", () => api(`/api/projects/${slug}/prepare`, {})); }
@@ -585,62 +585,135 @@ const FACTS = [["couple", "Couple's names (as printed)", "Shreeya & Veer"], ["da
   ["photographer", "Photography credit", "ZAP Photography"], ["issue_label", "Issue label", "The Wedding Issue"]];
 const facts = () => (S.proj.facts = Object.assign({ couple: S.proj.name, photographer: "ZAP Photography", issue_label: "The Wedding Issue" }, S.proj.facts || {}));
 const story = () => (S.proj.story = S.proj.story || {});
-function renderStory() {
+const iv = () => (S.proj.interview = Object.assign({ answers: {}, refined: {}, custom: [] }, S.proj.interview || {}));
+const J = v => JSON.stringify(v).replace(/"/g, "&quot;");
+async function renderStory() {
+  if (!S._q) { try { S._q = await api("/api/interview/" + S.slug); } catch (e) { S._q = { questions: [], whatsapp: "" }; } }
+  S._stab = S._stab || ((iv().answers && Object.keys(iv().answers).length) || story().opening?.title ? "words" : "theirs");
   const f = facts(), st = story(), tone = st.tone || S._tone || "romantic";
-  const sch = (st.chapters && !Array.isArray(st.chapters)) ? st.chapters : {};
   const has = !!(st.opening && st.opening.title);
   $("#view").innerHTML = `
   <section class="story">
     <div class="facts">
       <h3>The facts</h3>
-      <p class="sum">Claude uses only what you write here for names, places and families. Leave anything blank you don't want mentioned.</p>
+      <p class="sum">Claude uses only what you write here and the couple's answers for names, places and families.</p>
       ${FACTS.map(([k, l, ph]) => `<div class="field"><label>${l}</label><input value="${esc(f[k] || "")}" placeholder="${esc(ph)}" oninput="facts()['${k}']=this.value;saveFacts()"></div>`).join("")}
-      <div class="field"><label>How they met (optional)</label><textarea rows="2" oninput="facts().how_met=this.value;saveFacts()">${esc(f.how_met || "")}</textarea></div>
-      <div class="field"><label>A quote from the couple (optional, used word for word)</label><textarea rows="2" oninput="facts().quote=this.value;saveFacts()">${esc(f.quote || "")}</textarea></div>
       <div class="field"><label>Notes for Claude (optional)</label><textarea rows="2" placeholder="e.g. the rain during the Garba, grandmother's blessing" oninput="facts().notes=this.value;saveFacts()">${esc(f.notes || "")}</textarea></div>
       <div class="label">Tone</div>
       <div class="tones">${TONES.map(([k, l, d]) => `<div class="tone ${tone === k ? "on" : ""}" onclick="S._tone='${k}';story().tone='${k}';renderStory()"><b>${l}</b><span>${d}</span></div>`).join("")}</div>
-      <button class="btn gold" style="width:100%;margin-top:16px" onclick="writeStory()">${has ? "Write it again with Claude…" : "Write the story with Claude…"}</button>
-      <p class="sum" style="margin-top:8px">${has ? `Written in a ${esc(st.tone || "")} tone. Your edits are kept until you write it again.` : "You can also type everything yourself, at no cost."}</p>
+      <button class="btn gold" style="width:100%;margin-top:16px" onclick="writeStory()">${has ? "Write the story again with Claude…" : "Write the story with Claude…"}</button>
+      <p class="sum" style="margin-top:8px">${Object.keys(iv().answers || {}).length ? `Uses the couple's ${Object.keys(iv().answers).length} answers${iv().note ? " and your note" : ""}.` : "Tip: add the couple's answers first (Their story). Without them Claude can only write about what it sees."}</p>
     </div>
     <div class="editor">
-      <div class="top"><h2>The words</h2><span class="sp"></span><button class="btn gold" onclick="makePreview()">See the pages →</button></div>
-      <div class="blk"><div class="label">Opening page</div>
-        <input class="ttl" placeholder="Opening title" value="${esc(st.opening?.title || "")}" oninput="setOpen('opening','title',this.value)">
-        <textarea rows="7" placeholder="The story. Leave an empty line between paragraphs." oninput="setOpen('opening','body',this.value)">${esc((st.opening?.body || []).join("\n\n"))}</textarea></div>
-      ${chapters().filter(c => c.files.length).map(c => {
-        const sc = sch[c.title] || {}; const caps = sc.captions || {};
-        return `<div class="blk"><div class="label"><span class="dot" style="background:${cerColor(cers().includes(c.title) ? c.title : null)}"></span> ${esc(c.title)}</div>
-          <textarea rows="2" placeholder="Chapter intro" oninput="setCh(${JSON.stringify(c.title).replace(/"/g, "&quot;")},'intro',this.value)">${esc(sc.intro || "")}</textarea>
-          <div class="caps">${c.files.map(n => `<div class="cap"><img src="${thumb(n)}" onclick="openLight('${esc(n)}',${JSON.stringify(c.files).replace(/"/g, "&quot;")})">
-            <input placeholder="Caption (optional)" value="${esc(caps[n] || "")}" oninput="setCap(${JSON.stringify(c.title).replace(/"/g, "&quot;")},'${esc(n)}',this.value)"></div>`).join("")}</div></div>`;
-      }).join("")}
-      <div class="blk"><div class="label">Closing page</div>
-        <input class="ttl" placeholder="Closing title" value="${esc(st.closing?.title || "")}" oninput="setOpen('closing','title',this.value)">
-        <textarea rows="4" placeholder="A closing note for the couple." oninput="setOpen('closing','body',this.value)">${esc((st.closing?.body || []).join("\n\n"))}</textarea></div>
+      <div class="top"><div class="tabs"><button class="${S._stab === "theirs" ? "on" : ""}" onclick="S._stab='theirs';renderStory()">Their story</button><button class="${S._stab === "words" ? "on" : ""}" onclick="S._stab='words';renderStory()">The words</button></div>
+        <span class="sp"></span>${S._stab === "words" ? `<button class="btn gold" onclick="makePreview()">See the pages →</button>` : `<button class="btn gold" onclick="writeStory()">Next: write the story →</button>`}</div>
+      ${S._stab === "theirs" ? theirsHtml() : wordsHtml()}
     </div>
   </section>`;
 }
-let factT, storyT;
-function saveFacts() { clearTimeout(factT); factT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { facts: facts() }).catch(e => showError(e.message)), 400); }
+function theirsHtml() {
+  const v = iv(); const qs = S._q.questions || [];
+  return `
+    <div class="blk"><div class="label">Ask the couple</div>
+      <p class="sum">Send the questions on WhatsApp. When they reply, paste the whole reply below and Claude puts each part under the right question (about one cent). Or type the answers yourself.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn gold" onclick="openWhatsApp()">Open WhatsApp with the questions</button><button class="btn" onclick="copyQuestions()">Copy the questions</button></div>
+      <textarea id="reply" rows="5" style="margin-top:12px" placeholder="Paste the couple's WhatsApp reply here">${esc(S._reply || "")}</textarea>
+      <button class="btn" style="margin-top:8px" onclick="sortReply()">Sort the reply into the answers</button></div>
+    ${qs.map(([k, q]) => {
+      const raw = (v.answers || {})[k] || "", ref = (v.refined || {})[k] || "";
+      return `<div class="blk qa"><div class="q">${esc(q)}</div>
+        <textarea rows="2" placeholder="Their answer" oninput="setAns('${k}',this.value)">${esc(raw)}</textarea>
+        ${ref ? `<div class="label" style="margin:10px 0 4px">Refined (used in the magazine; edit freely)</div><textarea rows="3" oninput="setRef('${k}',this.value)">${esc(ref)}</textarea>` : ""}</div>`;
+    }).join("")}
+    <div class="blk"><div class="label">Add your own question</div>
+      <div style="display:flex;gap:8px"><input id="newQ" style="flex:1" placeholder="e.g. What song did you walk in to?"><button class="btn" onclick="addQ()">Add</button></div></div>
+    <div class="blk qa"><div class="q">From behind the camera: your own note about this couple (optional)</div>
+      <textarea rows="3" placeholder="What you noticed, the moment you will remember" oninput="iv().note=this.value;saveIv()">${esc(v.note || "")}</textarea>
+      ${v.note_refined ? `<div class="label" style="margin:10px 0 4px">Refined</div><textarea rows="4" oninput="iv().note_refined=this.value;saveIv()">${esc(v.note_refined)}</textarea>` : ""}</div>
+    <div style="display:flex;gap:10px;align-items:center"><button class="btn gold" onclick="refineAnswers()">Refine the answers with Claude</button>
+      <span class="sum">Turns short answers into short paragraphs in their own voice. Keeps their facts and phrases, adds nothing. Usually under $0.05.</span></div>`;
+}
+function wordsHtml() {
+  const st = story(); const sch = (st.chapters && !Array.isArray(st.chapters)) ? st.chapters : {};
+  return `
+      <div class="blk"><div class="label">Opening page</div>
+        <input class="ttl" placeholder="Opening title" value="${esc(st.opening?.title || "")}" oninput="setOpen('opening','title',this.value)">
+        <textarea rows="2" placeholder="Standfirst: one or two sentences that make people want to read" oninput="setOpen('opening','standfirst',this.value)">${esc(st.opening?.standfirst || "")}</textarea>
+        <textarea rows="8" style="margin-top:8px" placeholder="The story. Leave an empty line between paragraphs." oninput="setOpen('opening','body',this.value)">${esc((st.opening?.body || []).join("\n\n"))}</textarea></div>
+      <div class="blk"><div class="label">In their words (a page of the couple's answers)</div>
+        ${(st.qa || []).map((x, i) => `<div class="qarow"><input placeholder="Question" value="${esc(x.q)}" oninput="story().qa[${i}].q=noDash(this.value);saveStory()">
+          <textarea rows="2" placeholder="Answer" oninput="story().qa[${i}].a=noDash(this.value);saveStory()">${esc(x.a)}</textarea><button class="x" onclick="story().qa.splice(${i},1);saveStory();renderStory()">✕</button></div>`).join("") || `<p class="sum">Empty. This page appears when there are answers.</p>`}
+        <button class="btn" onclick="(story().qa=story().qa||[]).push({q:'',a:''});saveStory();renderStory()">+ Add an answer</button></div>
+      ${chapters().filter(c => c.files.length).map(c => {
+        const sc = sch[c.title] || {}; const caps = sc.captions || {}; const T = J(c.title);
+        return `<div class="blk"><div class="label"><span class="dot" style="background:${cerColor(cers().includes(c.title) ? c.title : null)}"></span> ${esc(c.title)}</div>
+          <textarea rows="2" placeholder="Chapter intro (on the chapter's first page)" oninput="setCh(${T},'intro',this.value)">${esc(sc.intro || "")}</textarea>
+          ${(sc.features || []).map((ft, i) => `<div class="feat"><img src="${ft.photo ? thumb(ft.photo) : ""}" title="Photo beside this story page">
+              <div style="flex:1"><div class="label" style="margin:0 0 4px">Story page ${i + 1}</div><textarea rows="5" oninput="setFeat(${T},${i},this.value)">${esc((ft.body || []).join("\n\n"))}</textarea></div>
+              <button class="x" onclick="chStory(${T}).features.splice(${i},1);saveStory();renderStory()">✕</button></div>`).join("")}
+          <button class="btn sm" onclick="(chStory(${T}).features=chStory(${T}).features||[]).push({photo:null,body:[]});saveStory();renderStory()">+ Story page</button>
+          ${(sc.quotes || []).map((q, i) => `<div class="qarow qt"><textarea rows="2" placeholder="Pull quote (their exact words)" oninput="chStory(${T}).quotes[${i}].text=noDash(this.value);saveStory()">${esc(q.text)}</textarea>
+              <input placeholder="Who said it" value="${esc(q.who || "")}" oninput="chStory(${T}).quotes[${i}].who=this.value;saveStory()"><button class="x" onclick="chStory(${T}).quotes.splice(${i},1);saveStory();renderStory()">✕</button></div>`).join("")}
+          <button class="btn sm" onclick="(chStory(${T}).quotes=chStory(${T}).quotes||[]).push({text:'',who:''});saveStory();renderStory()">+ Pull quote</button>
+          <div class="caps">${c.files.map(n => `<div class="cap"><img src="${thumb(n)}" onclick="openLight('${esc(n)}',${J(c.files)})">
+            <input placeholder="Caption (optional)" value="${esc(caps[n] || "")}" oninput="setCap(${T},'${esc(n)}',this.value)"></div>`).join("")}</div></div>`;
+      }).join("")}
+      ${iv().note || st.note?.body?.length ? `<div class="blk"><div class="label">From behind the camera</div>
+        <textarea rows="5" oninput="story().note=Object.assign({title:'From behind the camera'},story().note||{},{body:noDash(this.value).split(/\\n\\s*\\n/).map(x=>x.trim()).filter(Boolean)});saveStory()">${esc((st.note?.body || []).join("\n\n"))}</textarea></div>` : ""}
+      <div class="blk"><div class="label">Closing page</div>
+        <input class="ttl" placeholder="Closing title" value="${esc(st.closing?.title || "")}" oninput="setOpen('closing','title',this.value)">
+        <textarea rows="4" placeholder="A closing note for the couple." oninput="setOpen('closing','body',this.value)">${esc((st.closing?.body || []).join("\n\n"))}</textarea></div>`;
+}
+let factT, storyT, ivT;
+function saveFacts() { clearTimeout(factT); factT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { facts: facts() }).then(() => { S._q = null; }).catch(e => showError(e.message)), 400); }
 function saveStory() { clearTimeout(storyT); storyT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { story: story() }).catch(e => showError(e.message)), 400); }
+function saveIv() { clearTimeout(ivT); ivT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { interview: iv() }).catch(e => showError(e.message)), 400); }
+function setAns(k, v) { iv().answers[k] = v; saveIv(); }
+function setRef(k, v) { iv().refined[k] = noDash(v); saveIv(); }
+function addQ() { const v = $("#newQ").value.trim(); if (!v) return; iv().custom = [...(iv().custom || []), v]; saveIv(); S._q = null; setTimeout(renderStory, 500); }
 function noDash(v) { return v.replace(/\s*[—–]\s*/g, ", "); }
 function setOpen(part, k, v) {
   const s = story(); s[part] = s[part] || { label: part === "opening" ? "The Story" : "With love" };
   s[part][k] = k === "body" ? noDash(v).split(/\n\s*\n/).map(x => x.trim()).filter(Boolean) : noDash(v); saveStory();
 }
-function chStory(t) { const s = story(); if (!s.chapters || Array.isArray(s.chapters)) s.chapters = {}; return (s.chapters[t] = s.chapters[t] || { intro: "", captions: {} }); }
+function chStory(t) { const s = story(); if (!s.chapters || Array.isArray(s.chapters)) s.chapters = {}; return (s.chapters[t] = s.chapters[t] || { intro: "", captions: {}, features: [], quotes: [] }); }
 function setCh(t, k, v) { chStory(t)[k] = noDash(v); saveStory(); }
+function setFeat(t, i, v) { chStory(t).features[i].body = noDash(v).split(/\n\s*\n/).map(x => x.trim()).filter(Boolean); saveStory(); }
 function setCap(t, n, v) { const c = chStory(t); c.captions = c.captions || {}; if (v.trim()) c.captions[n] = noDash(v); else delete c.captions[n]; saveStory(); }
+async function copyQuestions() {
+  try { await navigator.clipboard.writeText(S._q.whatsapp); toast("Questions copied. Paste them into WhatsApp."); }
+  catch (e) { $("#modalBody").innerHTML = `<h2>The questions</h2><textarea rows="14" style="width:100%">${esc(S._q.whatsapp)}</textarea><div class="actions"><button class="btn gold" onclick="closeModal()">Done</button></div>`; $("#modal").classList.remove("hidden"); }
+}
+async function openWhatsApp() {
+  const url = "https://wa.me/?text=" + encodeURIComponent(S._q.whatsapp);
+  try { if (window.__TAURI__?.opener) await window.__TAURI__.opener.openUrl(url); else window.open(url, "_blank"); }
+  catch (e) { copyQuestions(); }
+}
+async function sortReply() {
+  const t = $("#reply").value.trim(); S._reply = t;
+  if (!t) return showError("Paste the couple's reply first.");
+  if (!S.settings?.has_api_key) return showError("Add your Anthropic API key in Settings (⚙) to sort the reply, or type the answers yourself.");
+  await api(`/api/projects/${S.slug}/update`, { interview: iv() });
+  try { const r = await runJob("Sorting the reply", () => api(`/api/projects/${S.slug}/interview_sort`, { text: t })); toast(`${r.answers} answers filled in · $${(r.usd || 0).toFixed(3)}`); await reload(); renderStory(); }
+  catch (e) { showError(e.message); }
+}
+async function refineAnswers() {
+  if (!S.settings?.has_api_key) return showError("Add your Anthropic API key in Settings (⚙) to refine the answers.");
+  await api(`/api/projects/${S.slug}/update`, { interview: iv() });
+  try { const r = await runJob("Claude is refining the answers", () => api(`/api/projects/${S.slug}/interview_refine`, {})); toast(`${r.refined} answers refined · $${(r.usd || 0).toFixed(2)}`); await reload(); renderStory(); }
+  catch (e) { showError(e.message); }
+}
 async function writeStory() {
   if (!S.settings?.has_api_key) return showError("Add your Anthropic API key in Settings (⚙) to write the story with Claude, or type the words yourself.");
-  await api(`/api/projects/${S.slug}/update`, { facts: facts() });
+  await api(`/api/projects/${S.slug}/update`, { facts: facts(), interview: iv() });
   let est; try { est = await api(`/api/story_estimate/${S.slug}`); } catch (e) { return showError(e.message); }
   const tone = story().tone || S._tone || "romantic";
   S._smode = S._smode || "fast";
+  const nA = Object.values(iv().answers || {}).filter(x => x && x.trim()).length;
   $("#modalBody").innerHTML = `
     <h2>Write the story</h2>
-    <p style="color:var(--soft);margin-top:-6px">${est.photos} photos · ${TONES.find(t => t[0] === tone)[1]} tone · ${esc(est.model)}</p>
+    <p style="color:var(--soft);margin-top:-6px">${est.photos} photos · ${TONES.find(t => t[0] === tone)[1]} tone · ${nA} answers from the couple${iv().note ? " · your note" : ""} · ${esc(est.model)}</p>
+    ${nA ? "" : `<div class="hintbox">No answers from the couple yet. The story will be written from the photos only, so it will read more like descriptions. Add their answers in "Their story" for a real story.</div>`}
     ${story().opening?.title ? `<div class="hintbox">This replaces the current words, including your edits.</div>` : ""}
     <div class="modes">
       <div class="mode ${S._smode === "fast" ? "on" : ""}" onclick="S._smode='fast';writeStory()"><div class="t">Fast</div><div class="p">${usd(est.usd)}</div><div class="d">About a minute.</div></div>
@@ -652,14 +725,14 @@ async function writeStory() {
 async function startStory(tone, economy) {
   try {
     const r = await runJob("Claude is writing the story", () => api(`/api/projects/${S.slug}/story`, { tone, economy }));
-    toast(`Story written · ${r.captions} captions · cost $${(r.usd || 0).toFixed(2)}`);
-    await reload(); S.spent = (await api("/api/projects/" + S.slug)).spent; renderStory();
+    toast(`Story written · ${r.features} story pages · ${r.quotes} quotes · cost $${(r.usd || 0).toFixed(2)}`);
+    await reload(); S.spent = (await api("/api/projects/" + S.slug)).spent; S._stab = "words"; renderStory();
   } catch (e) { showError(e.message); }
 }
 
 // ------------------------------------------------------------------ export
 function renderExport() {
-  const o = S._exp = S._exp || { pdf: true, flipbook: true, psd: false };
+  const o = S._exp = Object.assign({ pdf: true, flipbook: true, psd: false, jpg_ig: false, jpg_full: false }, S._exp || {});
   const ex = (S.proj.exports || []).slice().reverse();
   const last = S._lastExport || ex[0];
   $("#view").innerHTML = `
@@ -668,10 +741,12 @@ function renderExport() {
     <p class="sum">Made from your full-resolution originals at 300 ppi (8 × 10 in pages). Keep the drive with the photos connected.</p>
     <div class="exopts">
       ${[["pdf", "Print PDF", "For the printer. 8 × 10 in, 300 ppi, photos untouched."], ["flipbook", "Flipbook", "A folder with the page-turning web magazine for the couple. Online hosting comes later on your VPS."],
-         ["psd", "Layered Photoshop files", "One PSD per page: editable text layers, photos as Smart Objects, named groups. Photoshop builds them from a script."]].map(([k, t, d]) =>
+         ["psd", "Layered Photoshop files", "One PSD per page: editable text layers, photos as Smart Objects, named groups. Photoshop builds them from a script."],
+         ["jpg_ig", "Single pages for Instagram", "Every page as a 1080 × 1350 JPEG (4:5), in folders of 20 pages per post."],
+         ["jpg_full", "Single pages at full size", "Every page as a 2400 × 3000 JPEG."]].map(([k, t, d]) =>
         `<label class="exo ${o[k] ? "on" : ""}"><input type="checkbox" ${o[k] ? "checked" : ""} onchange="S._exp.${k}=this.checked;renderExport()"><div><b>${t}</b><span>${d}</span></div></label>`).join("")}
     </div>
-    <button class="btn gold" style="margin-top:18px;min-width:220px" onclick="doExport()" ${o.pdf || o.flipbook || o.psd ? "" : "disabled"}>Export</button>
+    <button class="btn gold" style="margin-top:18px;min-width:220px" onclick="doExport()" ${o.pdf || o.flipbook || o.psd || o.jpg_ig || o.jpg_full ? "" : "disabled"}>Export</button>
     ${last ? `<div class="exres">
       <div class="label">${S._lastExport ? "Done" : "Last export"} · ${last.pages} pages</div>
       ${last.pdf ? `<div class="exr"><b>Print PDF</b><span>${last.pdf_mb || ""} MB</span><button class="btn" onclick="openPath('${esc(last.pdf)}')">Open</button><button class="btn ghost" onclick="openPath('${esc(last.pdf)}',true)">Show in Finder</button></div>` : ""}
@@ -679,6 +754,8 @@ function renderExport() {
       ${last.psd_script ? `<div class="exr"><b>Layered PSDs</b><span>Photoshop script</span><button class="btn gold" onclick="openPS('${esc(last.psd_script)}')">Build in Photoshop</button><button class="btn ghost" onclick="openPath('${esc(last.psd_script)}',true)">Show in Finder</button></div>
         <p class="sum">Photoshop asks once whether to run the script, then builds one PSD per page next to it (a few minutes; leave it working). For the same typefaces in the text layers,
           <a href="#" onclick="installFonts();return false">install the magazine fonts on this Mac</a> first (free, open licence).</p>` : ""}
+      ${last.instagram ? `<div class="exr"><b>Instagram pages</b><span>1080 × 1350 · ${last.instagram_posts} post${last.instagram_posts > 1 ? "s" : ""} of up to 20</span><button class="btn ghost" onclick="openPath('${esc(last.instagram)}',true)">Show in Finder</button></div>` : ""}
+      ${last.jpeg_full ? `<div class="exr"><b>Pages as JPEG</b><span>2400 × 3000</span><button class="btn ghost" onclick="openPath('${esc(last.jpeg_full)}',true)">Show in Finder</button></div>` : ""}
       <div class="exr"><b>All files</b><span>${esc(last.folder.split("/").slice(-2).join("/"))}</span><button class="btn ghost" onclick="openPath('${esc(last.folder)}',true)">Show in Finder</button></div>
     </div>` : ""}
   </section>`;

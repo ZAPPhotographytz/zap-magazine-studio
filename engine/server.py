@@ -5,7 +5,7 @@ import json, mimetypes, os, sys, threading, urllib.parse, webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-import core, cull, plan, story, glob, subprocess, shutil
+import core, cull, plan, story, interview, glob, subprocess, shutil
 
 UI = Path(os.environ.get("ZMS_UI", core.ENGINE / "ui" if (core.ENGINE / "ui").exists() else core.ENGINE.parent / "ui"))
 TOKEN = os.environ.get("ZMS_TOKEN", "")   # set by the app shell so only the app window can call the engine
@@ -60,6 +60,9 @@ class H(BaseHTTPRequestHandler):
                 pj.setdefault("ceremonies", list(core.DEFAULT_CEREMONIES)); pj.setdefault("markers", {}); pj.setdefault("assign", {})
                 return self._json({"slug": slug, "project": pj, "photos": ph, "needs_prepare": core.needs_prepare(ph),
                                    "spent": round(sum(c.get("usd", 0) for c in pj.get("costs", [])), 2)})
+            if p.startswith("/api/interview/"):
+                pj = core.load_project(p.split("/")[3])
+                return self._json({"questions": interview.questions(pj), "whatsapp": interview.whatsapp_text(pj)})
             if p.startswith("/api/story_estimate/"):
                 return self._json(story.estimate(p.split("/")[3]))
             if p.startswith("/api/estimate/"):
@@ -117,10 +120,13 @@ class H(BaseHTTPRequestHandler):
                 if action == "style_previews": return self._json({"job": core.start_job("styles", plan.style_previews, slug)})
                 if action == "story": return self._json({"job": core.start_job("story", story.write, slug, b.get("tone", "romantic"), bool(b.get("economy")))})
                 if action == "export": return self._json({"job": core.start_job("export", plan.export, slug, bool(b.get("pdf", True)),
-                                                                                bool(b.get("flipbook", True)), bool(b.get("psd")))})
+                                                                                bool(b.get("flipbook", True)), bool(b.get("psd")),
+                                                                                bool(b.get("jpg_ig")), bool(b.get("jpg_full")))})
+                if action == "interview_sort": return self._json({"job": core.start_job("sort", interview.sort_reply, slug, b.get("text", ""))})
+                if action == "interview_refine": return self._json({"job": core.start_job("refine", interview.refine, slug)})
                 if action == "update":
                     def upd(pj):
-                        for k in ("issue", "facts", "selection", "story", "tags", "balance"):
+                        for k in ("issue", "facts", "selection", "story", "tags", "balance", "interview"):
                             if k in b:
                                 if isinstance(b[k], dict) and isinstance(pj.get(k), dict): pj[k].update(b[k])
                                 else: pj[k] = b[k]
@@ -201,9 +207,13 @@ def selftest() -> int:
         files = [str(core.pdir(slug) / "04_plan" / "preview" / x["file"]) for x in p["pages"]]
         wm.jpegs_to_pdf(files, str(d / "t.pdf"), 576, 720, "t", "t")
         cp = plan.cover_preview(slug, {"template": "bold", "fit": "border", "masthead": "#SelfTest"})
-        e = plan.export(None, slug, True, True, True)
+        core.update_project(slug, lambda pj: pj.__setitem__("story", {"opening": {"title": "Test", "standfirst": "A test standfirst.", "body": ["One.", "Two."]},
+            "qa": [{"q": "How did you meet?", "a": "At a test."}], "note": {"title": "From behind the camera", "body": ["A note."]},
+            "chapters": {c["title"]: {"intro": "x", "features": [{"photo": None, "body": ["A story page."]}], "quotes": [{"text": "A quote.", "who": "Us"}], "captions": {}}
+                         for c in core.load_project(slug)["issue"]["chapters"]}}))
+        e = plan.export(None, slug, True, True, True, True, True)
         return (f"{len(p['pages'])} pages, eye sheets {len(list((d / 'eyes').glob('*.jpg')))}, pdf {os.path.getsize(d / 't.pdf')} bytes, "
-                f"cover preview ok, export {e['pages']} pages / {e['pdf_mb']} MB / psd script {os.path.getsize(e['psd_script'])} bytes")
+                f"cover preview ok, export {e['pages']} pages (with story pages) / {e['pdf_mb']} MB / psd script {os.path.getsize(e['psd_script'])} bytes / instagram {e['instagram_posts']} post(s)")
     check("prepare, skill scan, eye review, demo cull, layout, cover, export (PDF, flipbook, PSD script)", flow)
     print("SELFTEST", "PASSED" if ok else "FAILED")
     return 0 if ok else 1
