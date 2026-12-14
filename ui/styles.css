@@ -264,3 +264,12 @@ input[type=range].wide { padding: 0; accent-color: var(--brass); background: non
 .feat img { width: 90px; height: 112px; object-fit: cover; border-radius: 6px; background: var(--panel2); }
 .btn.sm { padding: 6px 12px; font-size: 12px; margin: 6px 6px 6px 0; }
 .qarow.qt { grid-template-columns: 3fr 1fr auto; }
+.chap .grip { cursor: grab; color: var(--dim); padding: 0 2px; user-select: none; letter-spacing: -2px; }
+.chap.over { border-color: var(--brass); background: #231F19; }
+.chap .hd .x.more { color: var(--brass2); font-size: 12px; white-space: nowrap; }
+.pagecount { font-size: 12.5px; color: var(--soft); margin: -2px 0 10px; }
+.pagecount b { color: var(--ink); font-weight: 500; }
+.pagecount .warn { margin-top: 6px; background: #2A1F18; border: 1px solid #6b4a32; color: #E9B48F; border-radius: 8px; padding: 8px 10px; line-height: 1.45; }
+.dragcount { position: fixed; top: -100px; left: -100px; background: var(--brass); color: #17130E; padding: 6px 12px; border-radius: 14px; font-weight: 600; font-size: 12px; }
+#chaps.compact .strip { display: none; } #chaps.compact .chap { margin-bottom: 6px; } .btn.sm.on { border-color: var(--brass); color: var(--brass2); }
+.chap .hd input { min-width: 0; width: 0; } .chap .hd .x { padding: 2px 3px; flex: none; } .chap .hd small { flex: none; }

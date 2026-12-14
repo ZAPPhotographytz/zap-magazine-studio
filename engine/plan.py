@@ -281,3 +281,18 @@ def export(job, slug: str, pdf: bool = True, flipbook: bool = True, psd: bool = 
     core.update_project(slug, lambda pj: pj.setdefault("exports", []).append(dict(res, at=time.time())))
     core.log(f"export {slug}: {res}")
     return res
+
+
+def page_count(slug: str) -> dict:
+    """How many pages the current picks make, without rendering, and how many photos fit the target size."""
+    issue = build_issue(slug, "proxy")
+    pj = core.load_project(slug)
+    target = int((pj.get("issue") or {}).get("pages", 30))
+    if not issue["chapters"] or not issue["cover"].get("image"): return {"pages": 0, "target": target, "photos": 0}
+    pages = wm.plan_pages(_resolved(issue))
+    photos = sum(len(c.get("files", [])) for c in (pj.get("issue") or {}).get("chapters", []))
+    story = sum(1 for k, _ in pages if k in ("feature", "quote", "qa"))
+    nch = len(issue["chapters"])
+    room = max(0, target - 3 - nch - story)
+    lo, hi = nch + int(room * 1.4), nch + int(room * 2.0)
+    return {"pages": len(pages), "target": target, "photos": photos, "fit_low": lo, "fit_high": hi}

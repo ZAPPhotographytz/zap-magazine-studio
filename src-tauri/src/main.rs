@@ -45,6 +45,7 @@ fn main() {
                 .inner_size(1440.0, 920.0)
                 .min_inner_size(1100.0, 720.0)
                 .initialization_script(&init)
+                .disable_drag_drop_handler()
                 .build()?;
             Ok(())
         })

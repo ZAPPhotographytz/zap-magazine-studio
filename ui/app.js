@@ -176,7 +176,8 @@ function reviewSet() { return new Set((sel().review || []).map(r => r.file)); }
 function filtered() {
   const all = names(), p = picked(), a = new Set(sel().album || []), rv = reviewSet(), cm = S._cer || cerMap();
   let L = ({
-    all: () => all, picks: () => all.filter(n => p.has(n)), more: () => all.filter(n => a.has(n) && !p.has(n)),
+    all: () => all, picks: () => all.filter(n => p.has(n)),
+    more: () => all.filter(n => a.has(n) && !p.has(n)).sort((x, y) => (((S.proj.tags || {})[y] || {}).score || 0) - (((S.proj.tags || {})[x] || {}).score || 0)),
     review: () => all.filter(n => rv.has(n) || (S.photos[n].flags || []).length), untagged: () => all.filter(n => !cm[n]),
   })[S.filter]();
   if (S.cer) L = L.filter(n => cm[n] === S.cer);
@@ -265,7 +266,12 @@ function wireGrid() {
     S._last = n; togglePick(n);
   };
   grid.oncontextmenu = e => { const el = e.target.closest(".ph"); if (!el) return; e.preventDefault(); showCtx(el.dataset.n, e.clientX, e.clientY); };
-  grid.ondragstart = e => { const el = e.target.closest(".ph"); if (el) e.dataTransfer.setData("text/plain", el.dataset.n); };
+  grid.ondragstart = e => {
+    const el = e.target.closest(".ph"); if (!el) return;
+    const n = el.dataset.n, list = S.sel.has(n) && S.sel.size > 1 ? [...S.sel] : [n];
+    e.dataTransfer.setData("text/plain", JSON.stringify(list)); e.dataTransfer.effectAllowed = "move";
+    if (list.length > 1) { const g = document.createElement("div"); g.className = "dragcount"; g.textContent = list.length + " photos"; document.body.appendChild(g); e.dataTransfer.setDragImage(g, 40, 20); setTimeout(() => g.remove(), 0); }
+  };
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && S.view === "cull" && S.sel?.size && $("#lightbox").classList.contains("hidden")) clearSel(); });
 document.addEventListener("click", e => { if (!e.target.closest("#ctx")) hideCtx(); });
@@ -281,6 +287,9 @@ function showCtx(n, x, y) {
     <div class="sub">${many ? "Set ceremony for these photos" : "This photo only"}</div>
     <div class="row">${cers().map(cn => `<button class="chip" title="${esc(cn)}" onclick="assignCer(${JSON.stringify(targets).replace(/"/g, "&quot;")},${JSON.stringify(cn).replace(/"/g, "&quot;")})"><span class="dot" style="background:${cerColor(cn)}"></span>${esc(cn)}</button>`).join("")}
       <button class="chip" onclick="assignCer(${JSON.stringify(targets).replace(/"/g, "&quot;")},null)">use marker</button></div>
+    <div class="sub">Move to chapter</div>
+    <div class="row">${chapters().map((ch, i) => `<button class="chip" onclick="moveMany(${JSON.stringify(targets).replace(/"/g, "&quot;")},${i})">${esc(ch.title)}</button>`).join("")}
+      <button class="chip" onclick="moveMany(${JSON.stringify(targets).replace(/"/g, "&quot;")},'new')">+ New chapter</button></div>
     <div class="sep"></div>
     <button onclick="pickMany(${JSON.stringify(targets).replace(/"/g, "&quot;")},${!inP})">${inP && !many ? "Remove from magazine" : "Add to magazine"}</button>
     ${!many ? `<button onclick="toggleCoverCand('${esc(n)}');hideCtx()">${isCov ? "Remove from cover candidates" : "Make cover candidate"}</button>
@@ -296,6 +305,8 @@ function updateSelbar() {
   b.innerHTML = `<b>${S.sel.size} selected</b>
     <button class="btn gold" onclick="pickMany(${T},true)">Add to magazine</button>
     <button class="btn" onclick="pickMany(${T},false)">Remove from magazine</button>
+    <select onchange="if(this.value!==''){moveMany(${T},this.value==='new'?'new':+this.value)}"><option value="">Move to chapter…</option>
+      ${chapters().map((c, i) => `<option value="${i}">${esc(c.title)}</option>`).join("")}<option value="new">+ New chapter</option></select>
     <select onchange="if(this.value){assignCer(${T},this.value==='__marker'?null:this.value)}"><option value="">Set ceremony…</option>
       ${cers().map(c => `<option>${esc(c)}</option>`).join("")}<option value="__marker">Use markers again</option></select>
     <button class="btn ghost" onclick="clearSel()">Clear (Esc)</button>
@@ -328,7 +339,7 @@ function chapterFor(n) {
     let ch = chapters().find(x => x.title === c);
     if (!ch) {
       ch = { title: c, opener: null, files: [] };
-      const order = cers(); const pos = chapters().findIndex(x => order.indexOf(x.title) > order.indexOf(c) || order.indexOf(x.title) < 0);
+      const t = S.photos[n]?.i ?? 0; const pos = chapters().findIndex(x => x.files.length && firstTime(x) > t);
       pos < 0 ? chapters().push(ch) : chapters().splice(pos, 0, ch);
     }
     return ch;
@@ -375,7 +386,7 @@ function renderSide() {
       <div class="runbox">
         <div class="label" style="margin-top:0">Story balance</div>
         ${BAL.map(([k, l, opts]) => `<div class="bal"><span>${l}</span><div class="seg sm">${opts.map(([v, t]) => `<button class="${balance()[k] === v ? "on" : ""}" onclick='setBal("${k}",${JSON.stringify(v)})'>${t}</button>`).join("")}</div></div>`).join("")}
-        <div class="bal"><span>Magazine pages</span><div class="seg sm">${[20, 30, 40].map(n => `<button class="${S.pages === n ? "on" : ""}" onclick="S.pages=${n};renderSide()">${n}</button>`).join("")}</div></div>
+        <div class="bal"><span>Magazine pages</span><div class="seg sm">${[20, 30, 40, 50, 60].map(n => `<button class="${S.pages === n ? "on" : ""}" onclick="S.pages=${n};renderSide()">${n}</button>`).join("")}</div></div>
         <div class="row" style="margin-top:14px"><button class="btn gold" style="flex:1" onclick="runCull()">${culled && s.mode === "claude" ? "Cull again with Claude…" : "Cull with Claude…"}</button></div>
         <div class="note">${s.mode === "claude" ? `Last cull: ${s.economy ? "Economy" : "Fast"}, $${(s.usd || 0).toFixed(2)}${s.eye_check && s.eye_check !== "done" ? ` · eye check ${esc(String(s.eye_check).split(" (")[0])}` : ""}.` :
           s.mode === "demo" ? "Demo pick (no Claude key)." : "Or pick photos yourself: click a photo to add it to the magazine. No cost."}</div>
@@ -383,11 +394,52 @@ function renderSide() {
 
       <div class="label">Cover candidates <span class="lh">· right-click a photo to add</span></div>
       <div class="covers">${(s.cover_candidates || []).map(n => `<div class="c ${S.proj.issue.cover?.image === n ? "on" : ""}" style="background-image:url('${thumb(n)}')" onclick="setCover('${esc(n)}')" title="${esc(n)}"></div>`).join("") || `<span class="sum">None yet</span>`}</div>
-      <div class="label">Chapters <span class="lh">· drag to reorder · double-click: opener</span></div>
-      <div id="chaps">${chapters().map((c, i) => chap(c, i)).join("")}</div>
+      <div class="label">Chapters <span class="lh">· drag photos onto a chapter · drag ⋮⋮ to move a chapter · double-click a photo: opener</span></div>
+      <div id="pagecount" class="pagecount"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px"><button class="btn sm" onclick="sortChapters()" title="Put the chapters in the order they were photographed">Sort by time</button>
+        <button class="btn sm ${S.compact ? "on" : ""}" onclick="S.compact=!S.compact;renderSide()" title="Hide the thumbnails to reorder chapters easily">${S.compact ? "Show photos" : "Compact"}</button></div>
+      <div id="chaps" class="${S.compact ? "compact" : ""}">${chapters().map((c, i) => chap(c, i)).join("")}</div>
       <button class="btn" onclick="addChapter()">+ Add chapter</button>
       <div style="margin-top:22px"><button class="btn gold" style="width:100%" onclick="go('choose')" ${p.size ? "" : "disabled"}>Next: cover and style →</button></div>`;
-  wireSide();
+  wireSide(); updatePageCount();
+}
+let pcT;
+function updatePageCount() {
+  clearTimeout(pcT);
+  pcT = setTimeout(async () => {
+    const el = $("#pagecount"); if (!el || !picked().size) { if (el) el.innerHTML = ""; return; }
+    try {
+      await api(`/api/projects/${S.slug}/update`, { issue: S.proj.issue });
+      const r = await api("/api/pagecount/" + S.slug); if (!$("#pagecount")) return;
+      const over = r.pages > r.target + 2;
+      $("#pagecount").innerHTML = `<b>${r.photos} photos ≈ ${r.pages} pages</b> <span>(target ${r.target})</span>` +
+        (over ? `<div class="warn">More pages than planned, so photos get small. For ${r.target} pages keep about ${r.fit_low}–${r.fit_high} photos, or choose a bigger size.</div>` : "");
+    } catch (e) { }
+  }, 700);
+}
+function moveChapter(from, to) {
+  const L = chapters(); if (to < 0 || to >= L.length || from === to) return;
+  const [c] = L.splice(from, 1); L.splice(to, 0, c); S.active = to; save(); renderSide();
+}
+function firstTime(c) { return Math.min(...c.files.map(n => S.photos[n]?.i ?? 1e9)); }
+function sortChapters() { chapters().sort((a, b) => firstTime(a) - firstTime(b)); save(); renderSide(); toast("Chapters sorted in the order they were photographed"); }
+function moveMany(list, to) {
+  if (to === "new") { chapters().push({ title: "New chapter", opener: null, files: [] }); to = chapters().length - 1; }
+  const order = names();
+  chapters().forEach(c => { c.files = c.files.filter(x => !list.includes(x)); if (list.includes(c.opener)) c.opener = c.files[0] || null; });
+  const ch = chapters()[to]; ch.files = [...new Set([...ch.files, ...list])].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  if (!ch.opener) ch.opener = ch.files[0];
+  hideCtx(); S.active = to; afterChange(list); clearSel(); toast(`${list.length} photo${list.length > 1 ? "s" : ""} moved to ${ch.title}`);
+}
+async function suggestMore(i) {
+  const c = chapters()[i];
+  if (!S.settings?.has_api_key) return showError("Add your Anthropic API key in Settings (⚙) to ask Claude for suggestions.");
+  await api(`/api/projects/${S.slug}/update`, { issue: S.proj.issue });
+  try {
+    const r = await runJob(`Claude is looking for more ${c.title} photos`, () => api(`/api/projects/${S.slug}/suggest`, { chapter: c.title, count: 6 }));
+    await reload(); renderCull();
+    toast(r.added.length ? `${r.added.length} photos added to ${c.title} · $${(r.usd || 0).toFixed(2)}` : `Claude found nothing to add · $${(r.usd || 0).toFixed(2)}`);
+  } catch (e) { showError(e.message); }
 }
 function addCer() { const v = $("#newCer").value.trim(); if (!v || cers().includes(v)) return; cers().push(v); saveCer(); renderSide(); renderCerbar(); }
 function renameCer(i, v) {
@@ -412,21 +464,30 @@ let cerT;
 function saveCer() { clearTimeout(cerT); cerT = setTimeout(() => api(`/api/projects/${S.slug}/update`, { ceremonies: cers(), markers: S.proj.markers || {}, assign: S.proj.assign || {} }).catch(e => showError(e.message)), 250); }
 function chap(c, i) {
   return `<div class="chap ${i === S.active ? "active" : ""}" data-i="${i}" onclick="if(!event.target.closest('input,button,.t')){S.active=${i};renderSide()}">
-    <div class="hd"><span class="dot" style="background:${cerColor(cers().includes(c.title) ? c.title : null)}"></span><input value="${esc(c.title)}" onchange="chapters()[${i}].title=this.value;save()"><small>${c.files.length}</small>
+    <div class="hd"><span class="grip" draggable="true" data-i="${i}" title="Drag to move this chapter">⋮⋮</span><span class="dot" style="background:${cerColor(cers().includes(c.title) ? c.title : null)}"></span><input value="${esc(c.title)}" onchange="chapters()[${i}].title=this.value;save()"><small>${c.files.length}</small>
+      <button class="x" title="Move up" onclick="moveChapter(${i},${i - 1})">↑</button><button class="x" title="Move down" onclick="moveChapter(${i},${i + 1})">↓</button>
+      ${sel().mode === "claude" ? `<button class="x more" title="Claude suggests more story photos for this chapter" onclick="suggestMore(${i})">✦ More</button>` : ""}
       <button class="x" title="Remove chapter" onclick="removeChapter(${i})">✕</button></div>
     <div class="strip" data-i="${i}">${c.files.map(n => `<div class="t ${c.opener === n ? "op" : ""}" draggable="true" data-n="${esc(n)}" data-i="${i}" title="Double-click: make opener" style="background-image:url('${thumb(n)}')"></div>`).join("")}</div></div>`;
 }
 function wireSide() {
-  document.querySelectorAll(".strip .t").forEach(d => d.ondragstart = e => e.dataTransfer.setData("text/plain", d.dataset.n));
-  document.querySelectorAll(".strip").forEach(s => {
-    s.ondragover = e => { e.preventDefault(); s.classList.add("over"); };
-    s.ondragleave = () => s.classList.remove("over");
-    s.ondrop = e => {
-      e.preventDefault(); s.classList.remove("over");
-      const n = e.dataTransfer.getData("text/plain"); if (!n || !S.photos[n]) return;
-      moveTo(n, +s.dataset.i, e.target.closest(".t")?.dataset.n);
+  document.querySelectorAll(".strip .t").forEach(d => d.ondragstart = e => { e.stopPropagation(); e.dataTransfer.setData("text/plain", JSON.stringify([d.dataset.n])); });
+  document.querySelectorAll(".chap").forEach(box => {
+    const i = +box.dataset.i;
+    box.ondragover = e => { e.preventDefault(); box.classList.add("over"); };
+    box.ondragleave = e => { if (!box.contains(e.relatedTarget)) box.classList.remove("over"); };
+    box.ondrop = e => {
+      e.preventDefault(); box.classList.remove("over");
+      const raw = e.dataTransfer.getData("text/plain");
+      if (raw.startsWith("chapter:")) { moveChapter(+raw.slice(8), i); return; }
+      let list; try { list = JSON.parse(raw); } catch (x) { list = [raw]; }
+      list = (Array.isArray(list) ? list : [list]).filter(n => S.photos[n]);
+      if (!list.length) return;
+      if (list.length === 1) moveTo(list[0], i, e.target.closest(".t")?.dataset.n);
+      else moveMany(list, i);
     };
   });
+  document.querySelectorAll(".chap .grip").forEach(g => g.ondragstart = e => { e.dataTransfer.setData("text/plain", "chapter:" + g.dataset.i); });
   document.querySelectorAll(".strip .t").forEach(t => {
     t.ondblclick = () => { chapters()[+t.dataset.i].opener = t.dataset.n; save(); renderSide(); };
     t.onclick = () => openLight(t.dataset.n, chapters()[+t.dataset.i].files);
@@ -440,7 +501,7 @@ function moveTo(n, to, before) {
   if (!ch.opener) ch.opener = n;
   afterChange([n]);
 }
-function addChapter() { chapters().push({ title: "New chapter", opener: null, files: [] }); S.active = chapters().length - 1; save(); renderSide(); }
+function addChapter() { chapters().push({ title: "New chapter", opener: null, files: [] }); S.active = chapters().length - 1; save(); renderSide(); toast("New chapter added at the end. Drag photos onto it, then move it with ⋮⋮ or ↑↓."); }
 function removeChapter(i) {
   const c = chapters()[i]; if (c.files.length && !confirmInline(i)) return;
   const gone = c.files.slice(); chapters().splice(i, 1); S.active = 0; afterChange(gone);

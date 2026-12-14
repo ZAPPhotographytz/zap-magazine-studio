@@ -63,6 +63,8 @@ class H(BaseHTTPRequestHandler):
             if p.startswith("/api/interview/"):
                 pj = core.load_project(p.split("/")[3])
                 return self._json({"questions": interview.questions(pj), "whatsapp": interview.whatsapp_text(pj)})
+            if p.startswith("/api/pagecount/"):
+                return self._json(plan.page_count(p.split("/")[3]))
             if p.startswith("/api/story_estimate/"):
                 return self._json(story.estimate(p.split("/")[3]))
             if p.startswith("/api/estimate/"):
@@ -122,6 +124,7 @@ class H(BaseHTTPRequestHandler):
                 if action == "export": return self._json({"job": core.start_job("export", plan.export, slug, bool(b.get("pdf", True)),
                                                                                 bool(b.get("flipbook", True)), bool(b.get("psd")),
                                                                                 bool(b.get("jpg_ig")), bool(b.get("jpg_full")))})
+                if action == "suggest": return self._json({"job": core.start_job("suggest", cull.suggest, slug, b["chapter"], int(b.get("count", 6)))})
                 if action == "interview_sort": return self._json({"job": core.start_job("sort", interview.sort_reply, slug, b.get("text", ""))})
                 if action == "interview_refine": return self._json({"job": core.start_job("refine", interview.refine, slug)})
                 if action == "update":

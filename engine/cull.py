@@ -241,7 +241,7 @@ def targets(n: int, pages: int) -> dict:
     if n < 100: album = (int(n * 0.30), int(n * 0.50))
     elif n <= 500: album = (int(n * 0.25), int(n * 0.40))
     else: album = (int(n * 0.20), int(n * 0.35))
-    mag = {20: (24, 34), 30: (36, 52), 40: (50, 70)}.get(pages, (int(pages * 1.2), int(pages * 1.75)))
+    mag = {20: (24, 34), 30: (36, 52), 40: (50, 70), 50: (62, 88), 60: (74, 105)}.get(pages, (int(pages * 1.2), int(pages * 1.75)))
     return {"album": album, "magazine": (min(mag[0], n), min(mag[1], n))}
 
 class Names:
@@ -415,6 +415,10 @@ def claude_cull(job, client, model, economy, root, photos, names, cer, pj, tg, p
             f"the story of the whole wedding. One chapter per ceremony, using exactly these titles in this order: {', '.join(order)} "
             f"(leave one out only if it has nothing worth printing). Give every ceremony a fair share.\n"
             f"Story balance requested by the photographer: {balance_text(balance)}.\n"
+            "Think like a magazine photo editor telling a story, not a judge picking single winners: keep short SEQUENCES that carry a "
+            "moment (an arrival, a ritual and the reactions to it, a parent's face, the first dance building up), the emotional reactions "
+            "of family and guests, and the in-between moments, alongside the strongest portraits. A beautiful frame that adds a new beat "
+            "to the story beats a cleaner frame that repeats one already chosen.\n"
             "Within a chapter keep story order and avoid near-duplicates. Pick each chapter's opener (a strong wide, decor or portrait frame). "
             "Choose 3-4 cover candidates: portrait-orientation frames of the couple, faces clear, heads in the upper third.\n"
             'Answer with JSON only: {"chapters":[{"title":"..","opener":"file","files":["file",...]}],"cover_candidates":["file",...],"why":"one sentence"}'}]
@@ -457,7 +461,7 @@ def claude_cull(job, client, model, economy, root, photos, names, cer, pj, tg, p
     return {"album": album, "highlights": highlights, "chapters": chapters, "cover_candidates": covers[:4],
             "review": review, "replacements": replacements, "tags": tags, "why": out2.get("why", ""), "eye_check": eye_note}
 
-def build_pool(album, tags, order, tg, balance, cap=160):
+def build_pool(album, tags, order, tg, balance, cap=240):
     """Candidates for pass 2: a fair share from every ceremony, and within it the best of every role,
     so decor, family and dance frames reach the final choice even when their hero score is lower."""
     if len(album) <= cap: return list(album)
@@ -592,3 +596,59 @@ def write_manifest(slug, pj, photos, res):
     for ch in res.get("chapters", []):
         rep.append(f"## {ch['title']} ({len(ch['files'])})"); rep += [f"- {f}" for f in ch["files"]]; rep.append("")
     (root / "04_plan" / "photo_selection_report.md").write_text("\n".join(rep))
+
+
+# ----------------------------------------------------------------------------- suggest more for one chapter
+def suggest(job, slug: str, chapter: str, count: int = 6) -> dict:
+    """Claude picks a few more story photos for one chapter, from its own first-round album (same ceremony), so the
+    chapter tells a fuller story. Adds them to the chapter in shooting order."""
+    root = core.pdir(slug); pj = core.load_project(slug); photos = core.photos_of(slug)
+    ch = next((c for c in (pj.get("issue") or {}).get("chapters", []) if c.get("title") == chapter), None)
+    if not ch: raise CullError("That chapter was not found.")
+    tags = pj.get("tags") or {}; cer = core.ceremony_map(pj, photos)
+    picked = {f for c in pj["issue"]["chapters"] for f in c.get("files", [])}
+    album = (pj.get("selection") or {}).get("album") or []
+    same = lambda n: (cer.get(n) or (tags.get(n) or {}).get("ceremony")) in (chapter, cer.get(ch["files"][0]) if ch.get("files") else chapter)
+    if ch.get("files"):
+        t0 = min(photos[n]["i"] for n in ch["files"]); t1 = max(photos[n]["i"] for n in ch["files"])
+        near = lambda n: t0 - 60 <= photos[n]["i"] <= t1 + 60
+    else:
+        near = lambda n: False
+    cands = [n for n in album if n in photos and n not in picked and (same(n) or near(n))]
+    if not cands: raise CullError("Claude has no other photos from this part of the day in its album. Pick more yourself in the All tab.")
+    cands = sorted(cands, key=lambda n: (-_num((tags.get(n) or {}).get("score"), 3), photos[n]["i"]))[:48]
+    cands.sort(key=lambda n: photos[n]["i"])
+    client = _client()
+    if client is None: raise CullError("Add your Anthropic API key in Settings (⚙) to ask Claude for suggestions.")
+    model = core.load_settings().get("model", "claude-sonnet-5-5"); usage = {"input": 0, "output": 0}
+    A = Asker(client, model, False, root / "03_analysis" / "claude", usage, job)
+    N = Names(photos); an = root / "03_analysis"
+    key = hashlib.md5(("|".join(cands) + "|" + "|".join(ch.get("files", [])) + str(count)).encode()).hexdigest()[:8]
+    def build():
+        d = an / "suggest"; shutil.rmtree(d, ignore_errors=True)
+        sh = [_sheet([(N.label[n], an / "proxies" / photos[n]["proxy"]) for n in cands[i:i + 16]], d / f"cand_{i // 16 + 1}.jpg",
+                     title=f"Candidates {i + 1}-{min(len(cands), i + 16)}") for i in range(0, len(cands), 16)]
+        cur = _sheet([(N.label[n], an / "proxies" / photos[n]["proxy"]) for n in ch["files"][:24]], d / "current.jpg",
+                     title="Already in this chapter") if ch.get("files") else None
+        return ([_img_block(cur)] if cur else []) + [_img_block(s) for s in sh] + [{"type": "text", "text":
+            f"This is the '{chapter}' chapter of a wedding magazine. The first sheet shows the photos already in it; the other sheets show "
+            f"candidates from the same part of the day. Choose up to {count} candidates that make this chapter tell a fuller story: "
+            "missing beats, reactions, family emotion, details that set the scene, the moments in between. No near-duplicates of photos "
+            "already in the chapter or of each other.\n"
+            'Answer with JSON only: {"add":[{"file":"..","why":"a few words"}]}'}]
+    try:
+        ans = A.run([(f"suggest_{key}", build, 3000)], "Claude is looking for more story photos", 0.1, 0.9)[f"suggest_{key}"] or {}
+    finally:
+        cost = core.add_cost(slug, f"Suggest more: {chapter}", model, usage, False)
+    add = []
+    for a in ans.get("add") or []:
+        nm = N.get(a.get("file")) if isinstance(a, dict) else None
+        if nm and nm in cands and nm not in add: add.append(nm)
+    add = add[:count]
+    def upd(pj):
+        for c in pj["issue"]["chapters"]:
+            if c.get("title") == chapter:
+                c["files"] = sorted(set(c.get("files", [])) | set(add), key=lambda n: photos[n]["i"])
+                if not c.get("opener") and c["files"]: c["opener"] = c["files"][0]
+    core.update_project(slug, upd)
+    return {"added": add, "usd": cost}

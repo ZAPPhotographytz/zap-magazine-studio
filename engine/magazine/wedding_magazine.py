@@ -814,20 +814,22 @@ def plan_pages(issue):
                 if lay == "hero" or (lay is None and k % 3 == 0): seq.append(("hero", it))
                 else:
                     seq.append(("side", (it, side))); side = "r" if side == "l" else "l"
-        extra = []
+        feats = []
         for f in ch.get("_features", []):
-            f = dict(f, side=fside); fside = "l" if fside == "r" else "r"; extra.append(("feature", f))
+            feats.append(("feature", dict(f, side=fside))); fside = "l" if fside == "r" else "r"
         qs = [("quote", q) for q in ch.get("_quotes", [])]
-        # interleave: feature, quote, feature, quote...
+        # the chapter's story opens it (right after the chapter page); further story pages and quotes are spread through it
+        head = [feats.pop(0)] if feats else []
         mix = []
-        while extra or qs:
-            if extra: mix.append(extra.pop(0))
+        while feats or qs:
             if qs: mix.append(qs.pop(0))
+            if feats: mix.append(feats.pop(0))
         if mix:
             step_ = (len(seq) + 1) / (len(mix) + 1)
             for j, pg in enumerate(mix):
                 pos = min(len(seq), int(round(step_ * (j + 1))) + j)
                 seq.insert(pos, pg)
+        seq = head + seq
         pages += seq
     if issue.get("note", {}).get("body"): pages.append(("feature", dict(issue["note"], side="l")))
     pages.append(("closing", None))
